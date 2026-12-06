@@ -8,6 +8,7 @@ export const parseTap = (out: string) => [
   ...[...out.matchAll(/^\s*(not ok|ok)\s+\d+\s+-\s+(.*?)(?:\s+#.*)?$/gm)].map((m) => ({ name: m[2], pass: m[1] === 'ok' })),
   ...[...out.matchAll(/^\s*([✔✖])\s+(.*?)\s+\([\d.]+ms\)\s*$/gm)].map((m) => ({ name: m[2], pass: m[1] === '✔' })), // node spec reporter
   ...[...out.matchAll(/^\s*\S+::(\S+)\s+(PASSED|FAILED)\b/gm)].map((m) => ({ name: m[1], pass: m[2] === 'PASSED' })), // pytest -v
+  ...[...out.matchAll(/^(PASSED|FAILED|ERROR)\s+\S+::(\S+?)(?:\s+-\s.*)?$/gm)].map((m) => ({ name: m[2], pass: m[1] === 'PASSED' })), // pytest -rA summary
   ...[...out.matchAll(/^\s*test\s+(\S+)\s+\.\.\.\s+(ok|FAILED)\s*$/gm)].map((m) => ({ name: m[1], pass: m[2] === 'ok' })), // cargo test
 ];
 export interface Evidence { delivery?: boolean; sensors?: Record<string, boolean> }

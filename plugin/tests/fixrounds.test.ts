@@ -30,18 +30,20 @@ test('fixTag is stable and findingFeedback leads with it', () => {
 test('redAtBase accepts FIX tags for fix tasks', () => {
   const d = tmp(); put(d, 'README.md', 'x'); sh(d, 'git init -q -b main && git add -A && ' + G + ' commit -qm i && git checkout -qb fx');
   put(d, 'tests/r.test.ts', '// ' + fixTag(f1)); sh(d, 'git add -A && ' + G + ' commit -qm t');
-  const r = redAtBase(d, 'main', 'fx', 'false', { tag: /FIX-[0-9a-f]{8}|AC-\d+/ });
-  assert.equal(r.ok, true); assert.deepEqual(r.tags, [fixTag(f1)]);
+  const r = redAtBase(d, 'main', 'fx', 'false', { tag: /FIX[-_][0-9a-f]{8}|AC-\d+/ });
+  assert.equal(r.ok, true); assert.equal(r.kind, 'red');
+  assert.deepEqual(r.tags, [], 'a tag in a comment, with no failing test named by it, proves nothing');
 });
 
 test('closedFindings closes only red-proven or waived findings', () => {
   const d = tmp();
   append(auditFile(d), { kind: 'x_red_at_base', task: 'fix1', outcome: 'red', tags: [fixTag(f1)] });
   append(auditFile(d), { kind: 'x_red_at_base', task: 'fix0', outcome: 'red', tags: [fixTag(f2)] }); // another fix task
-  assert.deepEqual(closedFindings(d, 'fix1', [f1, f2], []), [f1]);
+  const files = (xs: any[]) => xs.map((x) => x.file);
+  assert.deepEqual(files(closedFindings(d, 'fix1', [f1, f2], [])), ['src/a.ts']);
   assert.deepEqual(closedFindings(d, 'fix1', [f1, f2], [{ file: 'x', line: 1 }]), []);
   append(auditFile(d), { kind: 'x_tdd_waiver', task: 'fix1', declared: true, reason: fixTag(f2) + ' is a log message, not testable' });
-  assert.deepEqual(closedFindings(d, 'fix1', [f1, f2], []), [f1, f2]);
+  assert.deepEqual(files(closedFindings(d, 'fix1', [f1, f2], [])), ['src/a.ts', 'src/b.ts']);
 });
 
 test('buildBody shows addressed findings under Addressed, not Blocking', () => {

@@ -63,7 +63,7 @@ test('approve design records feedback and it reaches every plan task on resume',
 test('reject pr feeds a fix round on resume', () => {
   const f = fixture(false, humanPr);
   assert.equal(f.run().res.stage, 'gate2');
-  const rj = f.dl(['reject', 'pr', '--feedback', 'rename v to value']); assert.equal(rj.code, 0, rj.out + rj.err);
+  const rj = f.dl(['reject', 'pr', '--feedback', 'rename v to value', '--no-resume']); assert.equal(rj.code, 0, rj.out + rj.err);
   f.run(['--resume']);
   const ev = events(f.d, 'e1');
   const start = ev.find((e) => e.kind === 'x_task_start' && e.task === 'fix1');

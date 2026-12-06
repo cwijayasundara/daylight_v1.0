@@ -86,7 +86,9 @@ The [architecture diagram](docs/factory-architecture.svg) shows the full loop; t
 | `daylight gate present \| decide` | Inspect/approve a human gate (design or PR) |
 | `daylight approve design [--feedback "..."] [--no-resume]` | Record a human Gate 1 approval; the feedback is added to every plan task; the run resumes in the background (log `.daylight/run-<id>.log`) |
 | `daylight approve pr` | Record a human Gate 2 approval for the run branch head, then check it is satisfied, merge, deploy and reflect. Safe to re-run: done steps report `already` |
-| `daylight reject <design\|pr> --feedback "..."` | Record a human rejection; on `--resume` the design is redone with the feedback, or a fix round runs on it |
+| `daylight reject <design\|pr> --feedback "..."` | Record a human rejection and resume the run in the background: the design is redone with the feedback, or a fix round runs on it (`--no-resume` to only record) |
+
+`approve` and `reject` act only on the gate the run is waiting at (the latest gate request), and `approve pr` only on the head that request was raised for; `--force` overrides and is audited. Neither runs while a pipeline holds `.daylight/run.lock`. `run --resume` without `DAYLIGHT_RUN` continues the run recorded in `.daylight/run-state.json`; resuming an unknown run id is refused and leaves gate state untouched.
 | `daylight ledger --check` | Verify the hash-chained audit log |
 | `daylight propcheck [--src <glob>] [--suite <path>] [--min 0.5]` | Properties-mutation vacuity check: the property suite must be green and kill at least `--min` of the source mutants; exit 1 on fail |
 | `daylight replay --cases <dir> --configs a.yaml,b.yaml [--n 3]` | Re-run frozen fixture plans under each config; per-case cost/sensors/verdict table plus a Pareto summary (pass rate, cost, cost per pass) |

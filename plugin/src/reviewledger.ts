@@ -1,5 +1,6 @@
 // Reuses: the .daylight/reviews artefacts. Glue: a once-per-intent ledger so /code-review and /security-review never run twice on the same PR (ship-style review once, then verify fixes).
-import { existsSync, readFileSync, writeFileSync, mkdirSync, openSync, closeSync, unlinkSync, renameSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
+import { withFileLock } from './lib/lock.ts';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readEvents, auditFile } from './lib/events.ts';
@@ -17,20 +18,10 @@ export function readLedger(cwd: string): Ledger {
 }
 /** Atomic replace: a concurrent reader never sees a half-written file. */
 function write(cwd: string, l: Ledger) { mkdirSync(join(cwd, '.daylight/reviews'), { recursive: true }); const tmp = ledgerFile(cwd) + '.' + process.pid + '.tmp'; writeFileSync(tmp, JSON.stringify(l, null, 2)); renameSync(tmp, ledgerFile(cwd)); }
-const nap = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-/** Read-modify-write under an exclusive lock file: the code and security reviews run as parallel processes and both update the ledger. */
+/** Read-modify-write under an exclusive lock: the code and security reviews run as parallel processes and both update the ledger. */
 function update(cwd: string, fn: (l: Ledger) => void) {
   mkdirSync(join(cwd, '.daylight/reviews'), { recursive: true });
-  const lock = ledgerFile(cwd) + '.lock';
-  for (let i = 0; ; i++) {
-    try { closeSync(openSync(lock, 'wx')); break; } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      try { if (Date.now() - statSync(lock).mtimeMs > 30000) unlinkSync(lock); } catch { /* released meanwhile */ } // a crashed holder
-      if (i > 4000) throw new Error('review ledger lock busy: ' + lock);
-      nap(5);
-    }
-  }
-  try { const l = readLedger(cwd); fn(l); write(cwd, l); } finally { try { unlinkSync(lock); } catch { /* gone */ } }
+  withFileLock(ledgerFile(cwd), () => { const l = readLedger(cwd); fn(l); write(cwd, l); });
 }
 
 /** The earlier review of this kind for this intent, if its artefact is still on disk. */
@@ -44,7 +35,7 @@ export function recordReview(cwd: string, e: Omit<ReviewEntry, 'at'>) {
 export function markAddressed(cwd: string, findings: any[], by?: string) {
   update(cwd, (l) => {
     l.addressed = [...new Set([...l.addressed, ...findings.map(findingKey)])];
-    if (by) for (const f of findings) (l.addressedBy ??= {})[findingKey(f)] = by;
+    if (by) for (const f of findings) (l.addressedBy ??= {})[findingKey(f)] = by + (f.closedHow ? ': ' + f.closedHow : '');
   });
 }
 /** The regression-test tag for a finding: tests named with it prove the fix. */
@@ -54,8 +45,13 @@ export const fixTag = (f: { file?: string; line?: number | string; summary?: str
 export function closedFindings(cwd: string, fixId: string, findings: any[], newBlocking: any[]): any[] {
   if (newBlocking.length) return [];
   const evs = readEvents(auditFile(cwd)).filter((e) => e.task === fixId);
-  const red = new Set(evs.filter((e) => e.kind === 'x_red_at_base' && e.outcome === 'red').flatMap((e) => e.tags ?? []));
-  const waived = evs.filter((e) => e.kind === 'x_tdd_waiver').map((e) => String(e.reason ?? '')).join('\n');
-  return findings.filter((f) => red.has(fixTag(f)) || waived.includes(fixTag(f)));
+  const last = evs.filter((e) => e.kind === 'x_red_at_base').at(-1); // the attempt that passed; red from rejected attempts proves nothing
+  const red = new Set(last?.outcome === 'red' ? (last.tags ?? []) : []);
+  const waivers = evs.filter((e) => e.kind === 'x_tdd_waiver').map((e) => String(e.reason ?? ''));
+  return findings.flatMap((f) => {
+    if (red.has(fixTag(f))) return [{ ...f, closedHow: 'regression test red before the fix' }];
+    const w = waivers.find((r) => r.replace(/FIX_/g, 'FIX-').includes(fixTag(f)));
+    return w ? [{ ...f, closedHow: 'waived: ' + w.slice(0, 200) }] : [];
+  });
 }
 export const addressedKeys = (cwd: string) => readLedger(cwd).addressed;

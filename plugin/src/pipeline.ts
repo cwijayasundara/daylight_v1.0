@@ -3,7 +3,7 @@ import { spawnSync, spawn } from 'node:child_process';
 import { addressedKeys, markAddressed, closedFindings } from './reviewledger.ts';
 import { parseFindings, classify as classifyFindings } from './review.ts';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
@@ -45,7 +45,24 @@ export const designPrompt = (o: { skill: string; prd: string; dir: string; brown
 export const plannerPrompt = (specPath: string, cli: string, err: string) =>
   'Read ' + specPath + ' and (if present) .daylight/ingest/conventions.md. Write .daylight/plan.json: {"tasks":[{"id":"t1","title":"..","acs":["AC-1"],"paths":["src/","tests/"],"deps":[],"size":"small|medium|large","risky":false}]}. Rules: every AC in spec.md appears in some task. Shape: ONE behaviour task holding every [test] and [sensor] AC (directory-level paths such as "src/"), unless the spec has more than about 8 [test] ACs; then at most four focused behaviour tasks (~4-6 ACs each so every task finishes well under 5 minutes) that form a dependency graph: a task depends on another only when it needs the code of that task. Tasks with no dependency between them run in parallel, so their non-test paths must be disjoint (name files or subdirectories, not a shared "src/"). Mark a task "manifests": true if it must change dependency manifests or lockfiles (pyproject.toml, uv.lock, package.json ...); two tasks that can run at the same time must never both be marked. Then exactly ONE delivery task, last, holding every [run] AC (paths Dockerfile, docker-compose.yml, .dockerignore, scripts/, package.json), depending on all the other tasks; it is verified by building and running the container, so give it no [test] ACs. At most four behaviour tasks plus one delivery task. A task may edit the files of the tasks it depends on and its own tests, always. Do NOT create a task that only adds tests for behaviour another task implements; every behaviour task writes its own failing-first tests. Do not set "tdd". Then run node ' + cli + ' plan check --spec ' + specPath + ' --plan .daylight/plan.json' + (err ? '\nFix: ' + err : '');
 
-export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base: string; agents: boolean; resume?: boolean; stopAfter?: string; designFrom?: string; planFrom?: string }): Promise<Result> {
+type RunOpts = { base: string; agents: boolean; resume?: boolean; stopAfter?: string; designFrom?: string; planFrom?: string };
+/** A live pid in .daylight/run.lock, or null. */
+export function liveRunLock(cwd: string): number | null {
+  const p = join(cwd, '.daylight/run.lock');
+  if (!existsSync(p)) return null;
+  const pid = Number(readFileSync(p, 'utf8').trim());
+  if (!pid || pid === process.pid) return null;
+  try { process.kill(pid, 0); return pid; } catch { return null; } // no such process: a stale lock
+}
+/** One pipeline per checkout: two would run git checkout and merge in the same working tree. */
+export async function runPipeline(cwd: string, arg: string, cfg: any, o: RunOpts): Promise<Result> {
+  const holder = liveRunLock(cwd);
+  if (holder) return { ok: false, stage: 'start', msg: 'a run is in progress in this checkout (pid ' + holder + ', .daylight/run.lock)' };
+  const lock = join(cwd, '.daylight/run.lock');
+  mkdirSync(dirname(lock), { recursive: true }); writeFileSync(lock, String(process.pid));
+  try { return await runPipelineLocked(cwd, arg, cfg, o); } finally { try { if (readFileSync(lock, 'utf8').trim() === String(process.pid)) unlinkSync(lock); } catch { /* gone */ } }
+}
+async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts): Promise<Result> {
   const f = auditFile(cwd), run = runId(), branch = 'daylight/run-' + run;
   // ADR-020: coarse checkpoints (design, plan, inner) in .daylight/run-state.json so a retry resumes instead of restarting from design
   const rsFile = join(cwd, '.daylight/run-state.json');
@@ -53,8 +70,8 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   if (oldRs?.run === run && o.base.startsWith('daylight/run-')) o = { ...o, base: oldRs.base }; // resumed from inside the run branch: the real base is recorded
   const input = createHash('sha256').update(readFileSync(arg, 'utf8') + '\n' + o.base).digest('hex');
   let rs: any = { run, base: o.base, input, prd: arg, phases: {}, tasks: {} };
-  if (o.resume && oldRs?.run === run) { if (oldRs.input === input) rs = { ...oldRs, prd: oldRs.prd ?? arg }; else append(f, { kind: 'x_resume_invalid', phase: 'resume', reason: 'PRD or base changed; checkpoints discarded' }); }
-  else resetGates(cwd); // bug 6: gate counters and approvals belong to one run
+  if (o.resume && oldRs?.run !== run) return { ok: false, stage: 'start', msg: 'no run "' + run + '" to resume' + (oldRs?.run ? ' (the recorded run is "' + oldRs.run + '"; run with DAYLIGHT_RUN=' + oldRs.run + ')' : '') + '; gate state left untouched' };
+  if (o.resume) { if (oldRs.input === input) rs = { ...oldRs, prd: oldRs.prd ?? arg }; else append(f, { kind: 'x_resume_invalid', phase: 'resume', reason: 'PRD or base changed; checkpoints discarded' }); }
   const save = () => { mkdirSync(dirname(rsFile), { recursive: true }); writeFileSync(rsFile, JSON.stringify(rs, null, 2)); };
   const mark = (n: string) => { rs.phases[n] = true; save(); };
   const stopIf = (n: string): Result | null => (o.stopAfter === n ? { ok: true, stage: n, msg: 'stopped after ' + n } : null);
@@ -72,10 +89,11 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   const stop = (stage: string, msg: string): Result => { append(f, { kind: 'x_stop_run', phase: stage, msg }); return { ok: false, stage, msg, report: writeReport() }; };
   /** A stop that waits on a person: write the gate request with the one command to run, and notify. */
   const stopHuman = (stage: string, msg: string, gate: 'design' | 'pr' | 'escalation', evidence: string[]): Result => {
-    const how = gate === 'design' ? 'node ' + CLI + ' approve design [--feedback "..."]   (or: reject design --feedback "...")'
-      : gate === 'pr' ? 'node ' + CLI + ' approve pr   (or: reject pr --feedback "...", then: node ' + CLI + ' run ' + arg + ' --resume)'
-      : 'fix the cause, then: DAYLIGHT_RUN=' + run + ' node ' + CLI + ' run ' + arg + ' --resume';
-    requestHuman(cwd, cfg, { gate, subject: 'daylight run ' + run + ' needs you at ' + stage + ': ' + msg.split('\n')[0].slice(0, 120), evidence, command: how });
+    const env = 'DAYLIGHT_RUN=' + run + ' node ' + CLI;
+    const how = gate === 'design' ? env + ' approve design [--feedback "..."]\n' + env + ' reject design --feedback "..."   (either one resumes the run)'
+      : gate === 'pr' ? env + ' approve pr   (merges, deploys, reflects)\n' + env + ' reject pr --feedback "..."   (resumes into a fix round)'
+      : 'fix the cause, then: ' + env + ' run ' + arg + ' --resume';
+    requestHuman(cwd, cfg, { gate, head: gate === 'pr' ? git(cwd, ['rev-parse', branch]).stdout.trim() : undefined, subject: 'daylight run ' + run + ' needs you at ' + stage + ': ' + msg.split('\n')[0].slice(0, 120), evidence, command: how });
     return stop(stage, msg);
   };
   const ask = async (phase: string, model: string, effort: string, prompt: string, tools = authorTools) => {
@@ -92,6 +110,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   append(f, { kind: 'x_ingest', phase: 'ingest', out: ing.out });
   const branchExists = git(cwd, ['rev-parse', '--verify', '-q', branch]).status === 0;
   if (branchExists && !o.resume) return stop('start', 'branch ' + branch + ' already exists for this run id; use --resume to continue it, or set a new DAYLIGHT_RUN');
+  if (!o.resume) resetGates(cwd); // bug 6: gate counters and approvals belong to one run (reset only once the run is known to be new)
   git(cwd, branchExists ? ['checkout', '-q', branch] : ['checkout', '-q', '-b', branch]); // everything below is committed on the run branch, so the base stays identical to its remote
   const proposed = join(cwd, '.daylight/ingest/daylight.proposed.yaml');
   if (!rs.phases.design && existsSync(proposed) && existsSync(join(cwd, 'daylight.yaml'))) { // accepted once, before design: a mid-run config commit would move a human-approved head and change what tasks were graded against
@@ -189,17 +208,18 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   };
   const reviewText = () => ['code-review', 'security-review'].map((k) => { const f = join(cwd, '.daylight/reviews', k + '.txt'); return existsSync(f) ? '## ' + k + '\n' + readFileSync(f, 'utf8').slice(0, 6000) : ''; }).join('\n');
   /** ADR-019: a fix task is a normal task (generator + evaluator + sensors) with broad paths, kept out of plan.json with a unique id per session.
-   *  kind 'findings': fed review findings, it must prove each with a FIX-tagged regression test that fails first; both reviews then re-read only the fix diff,
-   *  and a finding is marked addressed only on that evidence (closedFindings). kind 'checks' (sensors, trace, judge) has no red step. */
+   *  Both reviews re-read the diff of every passed fix. kind 'findings': fed review findings, it must prove each with a FIX-tagged regression test
+   *  that fails first, and a finding is marked addressed only on that evidence (closedFindings). kind 'checks' (sensors, trace, judge, prose feedback) has no red step. */
   const fixTask = async (round: number, feedback: string, kind: 'findings' | 'checks', fed: any[] = []): Promise<boolean> => {
     rs.fixCount = (rs.fixCount ?? 0) + 1; save();
     const pre = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
     const t = { id: 'fix' + rs.fixCount, title: 'Address ' + (kind === 'findings' ? 'review findings' : 'failed checks') + ' (round ' + round + ')', acs: [] as string[], paths: ['src/', 'tests/', 'scripts/', 'docs/', 'package.json', 'Dockerfile', 'docker-compose.yml', '.dockerignore', ...DOC_FILES], deps: [] as string[], size: 'medium' as const, tdd: kind === 'findings' ? undefined : false, fix: kind === 'findings', feedback };
     const s = await ph('fix', () => runInner(cwd, [t], cfg, { spec: join(dir, 'spec.md'), integrate: true, phase: 'fix', sensors: (wt) => sense(wt, docs) }));
     if (s[t.id] !== 'passed') return false;
+    // every passed fix lands code: both reviews read its diff (new blocking findings reach Gate 2 through the per-fix review files)
+    const range = pre + '..' + git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+    await ph('review', () => Promise.all(['code-review', 'security-review'].map((k) => cmdAsync(['review', 'capture', '--kind', k, '--target', branch, '--intent', t.id, '--range', range]))));
     if (kind === 'findings') {
-      const range = pre + '..' + git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
-      await ph('review', () => Promise.all(['code-review', 'security-review'].map((k) => cmdAsync(['review', 'capture', '--kind', k, '--target', branch, '--intent', t.id, '--range', range]))));
       const fresh = ['code-review', 'security-review'].flatMap((k) => { const p = join(cwd, '.daylight/reviews', k + '.' + t.id + '.txt'); return existsSync(p) ? parseFindings(readFileSync(p, 'utf8')) : []; });
       const newBlocking = classifyFindings(fresh).blocking, closed = closedFindings(cwd, t.id, fed, newBlocking);
       markAddressed(cwd, closed, t.id);

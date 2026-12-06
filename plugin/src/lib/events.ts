@@ -2,6 +2,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { withFileLock } from './lock.ts';
 
 export interface DEvent { id: string; ts: string; run: string; kind: string; sha_prev: string; [k: string]: unknown }
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -26,13 +27,15 @@ export function readEvents(file: string): any[] {
 }
 export function append(file: string, fields: { kind: string; [k: string]: unknown }, run = runId()): DEvent {
   mkdirSync(dirname(file), { recursive: true });
-  const lines = readLines(file);
-  const prev = lines.length ? sha(lines[lines.length - 1]) : 'genesis';
-  const ev = { id: 'e' + (lines.length + 1), ts: new Date().toISOString(), run, ...fields, sha_prev: prev } as DEvent;
-  const line = JSON.stringify(redactDeep(ev));
-  appendFileSync(file, line + '\n');
-  writeFileSync(file + '.head', (lines.length + 1) + ' ' + sha(line) + '\n');
-  return JSON.parse(line);
+  return withFileLock(file, () => { // hooks of parallel tasks, reviews and the judge append at once: read-hash-append must be atomic
+    const lines = readLines(file);
+    const prev = lines.length ? sha(lines[lines.length - 1]) : 'genesis';
+    const ev = { id: 'e' + (lines.length + 1), ts: new Date().toISOString(), run, ...fields, sha_prev: prev } as DEvent;
+    const line = JSON.stringify(redactDeep(ev));
+    appendFileSync(file, line + '\n');
+    writeFileSync(file + '.head', (lines.length + 1) + ' ' + sha(line) + '\n');
+    return JSON.parse(line);
+  });
 }
 export function verify(file: string): string[] {
   const lines = readLines(file);

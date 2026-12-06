@@ -224,6 +224,10 @@ if (cmd === 'config') {
   const cfg = resolveConfig(process.cwd(), { config: opt('config') });
   console.log(JSON.stringify(await initRepo(process.cwd(), cfg, { stack: opt('stack'), gates: opt('gates'), github: flag('github') }), null, 2));
 } else if (cmd === 'run') {
+  if (flag('resume') && !process.env.DAYLIGHT_RUN) { // resume the recorded run rather than starting an adhoc one over it
+    const { existsSync: ex, readFileSync: rf } = await import('node:fs'); const p = join(process.cwd(), '.daylight/run-state.json');
+    if (ex(p)) { try { const id = JSON.parse(rf(p, 'utf8')).run; if (id) process.env.DAYLIGHT_RUN = id; } catch { /* unreadable: fall through */ } }
+  }
   const { runPipeline, summarize } = await import('./pipeline.ts'); const { resolveConfig } = await import('./config.ts'); const { auditFile, runId } = await import('./lib/events.ts'); const { writeFileSync } = await import('node:fs');
   const cfg = resolveConfig(process.cwd(), { config: opt('config') });
   const { git } = await import('./worktree.ts'); const branch = git(process.cwd(), ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
@@ -237,7 +241,7 @@ if (cmd === 'config') {
   const gate = rest[0] as 'design' | 'pr';
   if (gate !== 'design' && gate !== 'pr') fail('usage: daylight ' + cmd + ' <design|pr> [--feedback "..."]' + (cmd === 'approve' ? ' [--no-resume]' : ''));
   const cfg = resolveConfig(process.cwd(), { config: opt('config') });
-  const r: any = cmd === 'approve' ? await A.approve(process.cwd(), cfg, gate, { feedback: opt('feedback'), resume: !flag('no-resume') }) : await A.reject(process.cwd(), cfg, gate, { feedback: opt('feedback') ?? '' });
+  const r: any = cmd === 'approve' ? await A.approve(process.cwd(), cfg, gate, { feedback: opt('feedback'), resume: !flag('no-resume'), force: flag('force') }) : await A.reject(process.cwd(), cfg, gate, { feedback: opt('feedback') ?? '', resume: !flag('no-resume'), force: flag('force') });
   console.log(JSON.stringify(r)); if (!r.ok) process.exit(1);
 } else if (cmd === 'selfcheck' && rest[0] === 'no-codemode-var') {
   const hits = noCodeModeVar(PLUGIN);
