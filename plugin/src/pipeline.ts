@@ -14,8 +14,8 @@ import { gate2, findingFeedback, type Evidence } from './pr-decision.ts';
 import { preflight } from './preflight.ts';
 import { prdCheck } from './design.ts';
 import { ingest } from './ingest.ts';
-import { request, agentDecide, decide, verifyGate } from './gate.ts';
-import { load } from './state.ts';
+import { request, agentDecide, decide, verifyGate, humanApprovedHead, humanDesignApproved } from './gate.ts';
+import { load, resetGates } from './state.ts';
 import { loadPlan, isFastPath, fastPlan } from './plan.ts';
 import { runInner, claude, parseResult, usageFields } from './loop.ts';
 import { runFast } from './sensors.ts';
@@ -41,6 +41,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   const input = createHash('sha256').update(readFileSync(arg, 'utf8') + '\n' + o.base).digest('hex');
   let rs: any = { run, base: o.base, input, phases: {}, tasks: {} };
   if (o.resume && oldRs?.run === run) { if (oldRs.input === input) rs = oldRs; else append(f, { kind: 'x_resume_invalid', phase: 'resume', reason: 'PRD or base changed; checkpoints discarded' }); }
+  else resetGates(cwd); // bug 6: gate counters and approvals belong to one run
   const save = () => { mkdirSync(dirname(rsFile), { recursive: true }); writeFileSync(rsFile, JSON.stringify(rs, null, 2)); };
   const mark = (n: string) => { rs.phases[n] = true; save(); };
   const stopIf = (n: string): Result | null => (o.stopAfter === n ? { ok: true, stage: n, msg: 'stopped after ' + n } : null);
@@ -72,7 +73,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   if (branchExists && !o.resume) return stop('start', 'branch ' + branch + ' already exists for this run id; use --resume to continue it, or set a new DAYLIGHT_RUN');
   git(cwd, branchExists ? ['checkout', '-q', branch] : ['checkout', '-q', '-b', branch]); // everything below is committed on the run branch, so the base stays identical to its remote
   const proposed = join(cwd, '.daylight/ingest/daylight.proposed.yaml');
-  if (existsSync(proposed) && existsSync(join(cwd, 'daylight.yaml'))) {
+  if (!rs.phases.design && existsSync(proposed) && existsSync(join(cwd, 'daylight.yaml'))) { // accepted once, before design: a mid-run config commit would move a human-approved head and change what tasks were graded against
     // AC-33: proposals are not applied until accepted. With agent approvers the operator profile accepts the sensor section; existing operator keys win.
     const merged = deepMerge(parse(readFileSync(proposed, 'utf8')), parse(readFileSync(join(cwd, 'daylight.yaml'), 'utf8')));
     writeFileSync(join(cwd, 'daylight.yaml'), stringify(merged));
@@ -118,7 +119,9 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   });
   if ('ok' in design && design.ok === false) return design as Result;
   if (!designDone) { git(cwd, ['add', '-A', cfg.design_dir, 'docs/wiki']); git(cwd, ['commit', '-q', '-m', 'daylight: approved design artefacts\n\nDaylight-Run: ' + run]); }
-  mark('design'); { const s = stopIf('design'); if (s) return s; }
+  mark('design');
+  if (cfg.gates.design.human_required && !humanDesignApproved(cwd, dir)) return stop('gate1', 'a human decision is required for the design gate (gates.design.human_required)');
+  { const s = stopIf('design'); if (s) return s; }
 
   const planDone = !!rs.phases.plan && existsSync(join(cwd, '.daylight/plan.json'));
   if (!planDone && o.planFrom) { mkdirSync(join(cwd, '.daylight'), { recursive: true }); copyFileSync(o.planFrom, join(cwd, '.daylight/plan.json')); }
@@ -175,7 +178,10 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   };
   const rounds = Math.min(2, cfg.retries.design);
   let tier: 'low' | 'medium' | 'high' = 'low', head = '', prDone = false;
-  for (let round = 0; round <= rounds; round++) {
+  const resumedHead = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+  const humanDone = humanApprovedHead(cwd, resumedHead); // bug 3: a human approval of this exact head is final; do not re-run checks or the agent approver over it
+  if (humanDone) { head = resumedHead; tier = classify(git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean), '', cfg).tier ?? 'low'; append(f, { kind: 'x_human_gate_kept', phase: 'gate2', head, tier }); }
+  for (let round = 0; !humanDone && round <= rounds; round++) {
     const bad = await checks();
     if (bad) { if (bad.stage === 'scope' || round === rounds) return stop(bad.stage, bad.msg); if (!(await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg))) return stop('fix', 'fix task not passed'); continue; }
     const changed = git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean);

@@ -6,4 +6,6 @@ export interface GateState { status: 'pending' | 'approved' | 'rejected' | 'esca
 export interface State { gates: Record<string, GateState>; [k: string]: unknown }
 const f = (cwd: string) => join(cwd, '.daylight', 'state.json');
 export const load = (cwd: string): State => (existsSync(f(cwd)) ? JSON.parse(readFileSync(f(cwd), 'utf8')) : { gates: {} });
+/** A new run starts with clean gates: counters and approvals from an earlier run must not leak into it. */
+export function resetGates(cwd: string) { const s = load(cwd); for (const g of ['design', 'pr']) s.gates[g] = { status: 'pending', revision: 0, rejections: 0, decisions: [] }; save(cwd, s); }
 export function save(cwd: string, s: State) { mkdirSync(join(cwd, '.daylight'), { recursive: true }); writeFileSync(f(cwd), JSON.stringify(s, null, 2)); }

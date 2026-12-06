@@ -63,7 +63,8 @@
               "type": "boolean"
             },
             "human_after_agent": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "After the agent approves, require a human decision; applies above low tier. Set human_required for a human at every tier."
             }
           }
         }

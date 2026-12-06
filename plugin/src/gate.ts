@@ -62,6 +62,17 @@ export function agentDecide(cwd: string, g: string, dir: string, cfg: any): stri
   return decide(cwd, g, { decision: out.decision, source: 'agent', feedback: out.feedback, scores: out.scores, dir, cap: cfg.retries.design, model });
 }
 
+const humanApprove = (d: { source: string; decision: string; degraded?: boolean } | undefined) => !!d && d.source === 'human' && d.decision === 'approve' && !d.degraded;
+/** Gate 2 is approved by a human for exactly this head. */
+export function humanApprovedHead(cwd: string, head: string): boolean {
+  const v = get(cwd, 'pr');
+  return v.status === 'approved' && v.head === head && (v.decisions ?? []).some((d) => d.head === head && humanApprove(d));
+}
+/** Gate 1 is approved, for the current artefacts, and the latest decision is a human approval. */
+export function humanDesignApproved(cwd: string, dir: string): boolean {
+  const v = get(cwd, 'design'), now = hashes(dir);
+  return v.status === 'approved' && ARTEFACTS.every((f) => now[f] === v.hashes?.[f]) && humanApprove((v.decisions ?? []).at(-1));
+}
 /** Gate 2 subject is the PR head SHA: a new commit re-opens the gate (AC-67). */
 export function verifyPr(cwd: string, head: string): string | null {
   const v = get(cwd, 'pr');
