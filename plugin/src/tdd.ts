@@ -46,7 +46,8 @@ export function redAtBase(cwd: string, base: string, branch: string, testCmd: st
     git(tmp, ['checkout', branch, '--', ...files]);
     if (existsSync(join(cwd, 'node_modules')) && !existsSync(join(tmp, 'node_modules'))) symlinkSync(join(cwd, 'node_modules'), join(tmp, 'node_modules'));
     const limit = Number(process.env.DAYLIGHT_CMD_TIMEOUT_S) || 120, { NODE_TEST_CONTEXT: _c, ...env } = process.env;
-    const r = spawnSync('bash', ['-c', testCmd], { cwd: tmp, encoding: 'utf8', timeout: limit * 1000, env });
+    const t0 = Date.now(), r = spawnSync('bash', ['-c', testCmd], { cwd: tmp, encoding: 'utf8', timeout: limit * 1000, env });
+    append(auditFile(cwd), { kind: 'x_cmd', phase: 'inner', label: 'red-at-base', seconds: (Date.now() - t0) / 1000, cached: false });
     if (r.error && (r.error as any).code === 'ETIMEDOUT') return { ok: false, kind: 'fail', msg: 'test command timed out after ' + limit + 's on the base tree' };
     return r.status === 0 ? { ok: true, kind: 'already', msg: 'the new tests already pass on the base tree: behaviour was already present' } : { ok: true, kind: 'red', msg: 'new tests fail on the base tree (red) as required' };
   } finally { git(cwd, ['worktree', 'remove', '--force', tmp]); rmSync(tmp, { recursive: true, force: true }); }

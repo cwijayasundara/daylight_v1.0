@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { claude, parseResult } from './loop.ts';
+import { claude, parseResult, usageFields } from './loop.ts';
 import { git } from './worktree.ts';
 import { globRe } from './tiers.ts';
 import { append, auditFile } from './lib/events.ts';
@@ -21,7 +21,7 @@ export async function dreamRun(cwd: string, cfg: any, o: { repo: string; targetD
     '\nReply ONLY JSON {"proposals":[{"path","action":"append|replace","content"|"find"+"replace","evidence":["event ids"],"expected_effect":"..","revert":".."}]}. Every proposal must cite event ids as evidence.';
   const r = await claude(['-p', prompt, '--model', cfg.models.dream, '--effort', cfg.effort.design, '--output-format', 'json'], cwd);
   const pr = parseResult(r.stdout), f = auditFile(cwd);
-  append(f, { kind: 'x_usage', phase: 'dream', model: cfg.models.dream, usage: pr.usage, cost_usd: pr.cost });
+  append(f, { kind: 'x_usage', phase: 'dream', model: cfg.models.dream, ...usageFields(pr.usage, pr.cost) });
   let all: Proposal[] = [];
   try { all = JSON.parse(pr.text.replace(/^```(?:json)?\n?|```$/g, '')).proposals ?? []; } catch { return { msg: 'dream output was not valid JSON; nothing proposed' }; }
   const kept: Proposal[] = [];

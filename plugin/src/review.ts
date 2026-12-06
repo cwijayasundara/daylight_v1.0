@@ -23,7 +23,7 @@ export function capture(cwd: string, kind: 'code-review' | 'security-review', le
   writeFileSync(file, text);
   if (r.status === 0 && text) recordReview(cwd, { kind, intent, file, level });
   append(auditFile(cwd), { kind: 'x_review', phase: 'review', review: kind, file, bytes: text.length, usage, cost_usd: cost });
-  if (usage || cost != null) append(auditFile(cwd), { kind: 'x_usage', phase: 'review', model: kind, usage, cost_usd: cost });
+  append(auditFile(cwd), { kind: 'x_usage', phase: 'review', model: kind, ...(usage == null && cost == null ? { usage: null, cost_usd: null, unmetered: true } : { usage, cost_usd: cost }) });
   return { file, status: r.status ?? 1, skipped: false as const };
 }
 /** Reviewers print findings as JSON arrays (optionally fenced); pull them out of the raw text. */

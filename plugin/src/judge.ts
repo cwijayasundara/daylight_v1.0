@@ -1,6 +1,6 @@
 // Reuses: Superpowers SDD spec-compliance review idea; claude -p with the judge agent. Scope check is computational (ADR-013).
 import { readFileSync } from 'node:fs';
-import { claude, parseResult } from './loop.ts';
+import { claude, parseResult, usageFields } from './loop.ts';
 import { normalize } from './verdict.ts';
 import { extractJson } from './lib/json.ts';
 import { git } from './worktree.ts';
@@ -22,7 +22,7 @@ export async function judge(cwd: string, cfg: any, o: { spec: string; task?: str
   }
   const f = auditFile(cwd);
   append(f, { kind: 'verdict', phase: 'judge', role: 'judge', task: o.task ?? null, verdict: v.effective, model: cfg.models.judge, citations: v.citations });
-  append(f, { kind: 'x_usage', phase: 'judge', model: cfg.models.judge, usage: pr.usage, cost_usd: pr.cost });
+  append(f, { kind: 'x_usage', phase: 'judge', model: cfg.models.judge, ...usageFields(pr.usage, pr.cost) });
   if (v.effective === 'fail') append(f, { kind: 'x_veto', phase: 'judge', task: o.task ?? null, citations: v.citations });
   return v;
 }

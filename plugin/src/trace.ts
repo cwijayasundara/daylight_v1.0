@@ -1,6 +1,7 @@
 // Reuses: the test runner's TAP output (node --test --test-reporter=tap). Glue: AC id -> test-name mapping.
 import { spawnSync } from 'node:child_process';
 import { acIds, acModes } from './plan.ts';
+import { append, auditFile } from './lib/events.ts';
 
 export interface Row { ac: string; tests: string[]; result: 'PASS' | 'FAIL' | 'NO TEST' | 'NO EVIDENCE'; property?: boolean }
 export const parseTap = (out: string) => [
@@ -24,4 +25,6 @@ export function matrix(spec: string, results: { name: string; pass: boolean }[],
 export const render = (rows: Row[]) => '| AC | Tests | Result |\n|---|---|---|\n' + rows.map((r) => '| ' + r.ac + ' | ' + (r.tests.join('; ') || '-') + ' | ' + r.result + (r.property ? ' (property)' : '') + ' |').join('\n') + '\n';
 export function runTests(cwd: string, cmd: string) {
   const { NODE_TEST_CONTEXT: _ctx, ...env } = process.env; // a nested node --test would otherwise stop emitting TAP
-  const r = spawnSync('bash', ['-c', cmd], { cwd, encoding: 'utf8', env }); return parseTap(r.stdout + r.stderr); }
+  const t0 = Date.now(), r = spawnSync('bash', ['-c', cmd], { cwd, encoding: 'utf8', env });
+  append(auditFile(cwd), { kind: 'x_cmd', phase: 'trace', label: 'trace', seconds: (Date.now() - t0) / 1000, cached: false });
+  return parseTap(r.stdout + r.stderr); }

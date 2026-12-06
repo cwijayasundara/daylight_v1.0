@@ -57,7 +57,7 @@ export function agentDecide(cwd: string, g: string, dir: string, cfg: any): stri
   try {
     const res = JSON.parse(r.stdout);
     out = extractJson(String(res.result));
-    append(auditFile(cwd), { kind: 'x_usage', phase: g, model, usage: res.usage ?? null, cost_usd: res.total_cost_usd ?? null });
+    append(auditFile(cwd), { kind: 'x_usage', phase: g, model, ...(res.usage == null && res.total_cost_usd == null ? { usage: null, cost_usd: null, unmetered: true } : { usage: res.usage ?? null, cost_usd: res.total_cost_usd ?? null }) });
   } catch { return 'agent approver returned unparseable output'; }
   return decide(cwd, g, { decision: out.decision, source: 'agent', feedback: out.feedback, scores: out.scores, dir, cap: cfg.retries.design, model });
 }

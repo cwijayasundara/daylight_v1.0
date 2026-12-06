@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSy
 import { join, relative, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { git } from './worktree.ts';
-import { claude, parseResult } from './loop.ts';
+import { claude, parseResult, usageFields } from './loop.ts';
 import { append, auditFile } from './lib/events.ts';
 
 const h = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
@@ -41,7 +41,7 @@ export async function update(cwd: string, cfg: any, o: { sha?: string; summarize
     if (o.summarize) {
       const r = await claude(['-p', 'In two sentences describe module ' + name + ' with exports:\n' + exports, '--model', cfg.models.wiki, '--effort', 'low', '--output-format', 'json'], cwd);
       const pr = parseResult(r.stdout); summary = '## Summary\n' + pr.text.trim() + '\n\n';
-      append(auditFile(cwd), { kind: 'x_usage', phase: 'wiki', model: cfg.models.wiki, usage: pr.usage, cost_usd: pr.cost });
+      append(auditFile(cwd), { kind: 'x_usage', phase: 'wiki', model: cfg.models.wiki, ...usageFields(pr.usage, pr.cost) });
     }
     const page = '# Module: ' + name + '\n\n' + summary + '## Files\n' + files.map((f) => '- [' + f + '](' + relative(join(wdir, 'modules'), join(cwd, f)) + ')').join('\n') + '\n\n## Exports\n' + exports + '\n\n## Why\n' + (why.join('\n') || '_No intent/spec/ADR reference found._') + '\n';
     writeFileSync(join(wdir, 'modules', name + '.md'), page);

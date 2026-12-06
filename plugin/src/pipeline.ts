@@ -17,7 +17,7 @@ import { ingest } from './ingest.ts';
 import { request, agentDecide, decide, verifyGate } from './gate.ts';
 import { load } from './state.ts';
 import { loadPlan, isFastPath, fastPlan } from './plan.ts';
-import { runInner, claude, parseResult } from './loop.ts';
+import { runInner, claude, parseResult, usageFields } from './loop.ts';
 import { runFast } from './sensors.ts';
 import { markDocsTask, DOC_FILES } from './docs.ts';
 import { classify } from './tiers.ts';
@@ -25,6 +25,8 @@ import { git } from './worktree.ts';
 import { append, auditFile, runId } from './lib/events.ts';
 import { load as loadEvents, touchpoints } from './metrics.ts';
 import { render as renderReport } from './report.ts';
+import { isTestCommand } from './lib/testcmd.ts';
+const bashCommand = (input: unknown): string => { if (input && typeof input === 'object') return String((input as any).command ?? ''); try { return String(JSON.parse(String(input)).command ?? input); } catch { const m = /"command"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(String(input ?? '')); return m ? m[1] : String(input ?? ''); } };
 
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..'), CLI = join(PLUGIN, 'src/cli.ts');
 const authorTools = 'Read,Write,Edit,Glob,Grep,Bash';
@@ -56,7 +58,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   const stop = (stage: string, msg: string): Result => { append(f, { kind: 'x_stop_run', phase: stage, msg }); return { ok: false, stage, msg, report: writeReport() }; };
   const ask = async (phase: string, model: string, effort: string, prompt: string, tools = authorTools) => {
     const r = await claude(['-p', prompt, '--model', model, '--effort', effort, '--plugin-dir', PLUGIN, '--output-format', 'json', '--allowedTools', tools], cwd, { DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_RUN: run });
-    const p = parseResult(r.stdout); append(f, { kind: 'x_usage', phase, model, usage: p.usage, cost_usd: p.cost }); return p.text;
+    const p = parseResult(r.stdout); append(f, { kind: 'x_usage', phase, model, ...usageFields(p.usage, p.cost) }); return p.text;
   };
   if (o.agents) { cfg.gates.design.approver = 'agent'; cfg.gates.pr.approver = 'agent'; }
   const wi = normalize(arg);
@@ -162,7 +164,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
     // ADR-019: a fix task is a normal task (generator + evaluator + sensors) fed the cited findings; broad paths, kept out of plan.json with unique id per session.
     rs.fixCount = (rs.fixCount ?? 0) + 1; save();
     const t = { id: 'fix' + rs.fixCount, title: 'Address review findings (round ' + round + ')', acs: [] as string[], paths: ['src/', 'tests/', 'scripts/', 'docs/', 'package.json', 'Dockerfile', 'docker-compose.yml', '.dockerignore', ...DOC_FILES], deps: [] as string[], size: 'medium' as const, tdd: false, feedback };
-    const s = await ph('fix', () => runInner(cwd, [t], cfg, { spec: join(dir, 'spec.md'), integrate: true, sensors: (wt) => sense(wt, docs) }));
+    const s = await ph('fix', () => runInner(cwd, [t], cfg, { spec: join(dir, 'spec.md'), integrate: true, phase: 'fix', sensors: (wt) => sense(wt, docs) }));
     return s[t.id] === 'passed';
   };
   const gate2Evidence = (): Evidence => {
@@ -233,5 +235,13 @@ export function summarize(file: string, extra: object = {}) {
   const reviewed = (r: string) => evs.some((e) => e.kind === 'x_review' && e.review === r), prEv = [...evs].reverse().find((e) => e.kind === 'x_pr');
   let url: string | null = null; try { url = prEv ? JSON.parse(prEv.out).url ?? null : null; } catch { /* PR output was not JSON */ }
   const run = (extra as { run?: string }).run ?? evs[0]?.run;
-  return { phases, touchpoints: touchpoints(file).count, gates, deploy: { ok: !!dep?.ok }, smoke: { ok: !!sm?.ok }, pr: { url, branch: 'daylight/run-' + run, code_review: reviewed('code-review'), security_review: reviewed('security-review') }, ...extra };
+  const cmds = evs.filter((e) => e.kind === 'x_cmd'), usage = evs.filter((e) => e.kind === 'x_usage');
+  const span = evs.length ? (Date.parse(evs[evs.length - 1].ts) - Date.parse(evs[0].ts)) / 1000 : 0;
+  const totals = {
+    seconds: span, cost_usd: usage.reduce((a, x) => a + (x.cost_usd ?? 0), 0), unmetered_calls: usage.filter((x) => x.unmetered).length,
+    suite_runs: { harness: cmds.filter((x) => !x.cached).length, generator: evs.filter((e) => e.kind === 'tool_pre' && e.tool === 'Bash' && isTestCommand(bashCommand(e.summary?.input))).length, harness_seconds: cmds.reduce((a, x) => a + (x.seconds ?? 0), 0) },
+    cache_hits: cmds.filter((x) => x.cached).length,
+    human: { touchpoints: touchpoints(file).count, wait_minutes: evs.filter((e) => e.kind === 'x_human_wait').reduce((a, x) => a + (x.seconds ?? 0), 0) / 60 },
+  };
+  return { phases, totals, touchpoints: touchpoints(file).count, gates, deploy: { ok: !!dep?.ok }, smoke: { ok: !!sm?.ok }, pr: { url, branch: 'daylight/run-' + run, code_review: reviewed('code-review'), security_review: reviewed('security-review') }, ...extra };
 }
