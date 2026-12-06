@@ -112,7 +112,7 @@ test('AC-42 / AC-43 retry gets a fresh minimal context with cited feedback; cap 
   assert.equal(JSON.parse(r.out).t1, 'escalated');
   const gens = calls(log).filter((x) => x.includes('daylight:generator'));
   assert.equal(gens.length, 3, 'one attempt plus two retries, no fourth');
-  assert.match(gens[1], /src\/a\.ts:3/); assert.match(gens[1], /diff --git/);
+  assert.match(gens[1], /src\/a\.ts:3/); assert.match(gens[1], /## Changes so far/); assert.match(gens[1], /git diff /); assert.doesNotMatch(gens[1], /diff --git/, 'retries point at the diff instead of pasting it');
   assert.doesNotMatch(gens[1], /Attempt 1/);
   const ctx = events(d).filter((e) => e.kind === 'x_context');
   assert.equal(ctx.length, 3); assert.ok(ctx.every((e) => e.tokens > 0));
