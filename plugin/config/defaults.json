@@ -111,5 +111,8 @@
     "property_globs": [
       "tests/properties/**"
     ]
+  },
+  "inner": {
+    "max_parallel": 2
   }
 }

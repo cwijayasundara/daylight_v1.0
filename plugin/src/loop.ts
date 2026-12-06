@@ -141,7 +141,8 @@ export async function runInner(cwd: string, tasks: Task[], cfg: any, opts: Opts 
   let halted = false;
   while (true) {
     for (const t of tasks) if (!status[t.id] && !running.has(t.id) && (halted || t.deps.some((d) => ['escalated', 'blocked'].includes(status[d])))) status[t.id] = 'blocked';
-    for (const t of tasks) if (!status[t.id] && !running.has(t.id) && t.deps.every((d) => status[d] === 'passed')) {
+    const cap = Math.max(1, Number(cfg.inner?.max_parallel) || 2);
+    for (const t of tasks) if (running.size < cap && !status[t.id] && !running.has(t.id) && t.deps.every((d) => status[d] === 'passed')) {
       running.set(t.id, runTask(cwd, t, cfg, { ...opts, tasks }).then((st) => {
         status[t.id] = st;
         if (opts.integrate && st === 'passed') { git(cwd, ['checkout', '--', '.']); if (git(cwd, ['merge', '--no-edit', 'daylight/' + t.id]).status !== 0) { git(cwd, ['merge', '--abort']); status[t.id] = 'escalated'; } }

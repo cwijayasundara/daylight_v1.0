@@ -176,6 +176,18 @@
         }
       }
     },
+    "inner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_parallel": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Most tasks the inner loop runs at the same time (default 2)"
+        }
+      }
+    },
     "sensors": {
       "type": "object",
       "additionalProperties": false,

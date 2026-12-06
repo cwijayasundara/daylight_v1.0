@@ -20,6 +20,7 @@ export function lintPlan(tasks: Task[], o: { protectedGlobs: string[]; spec: str
     if (up.get(a.id)!.has(b.id) || up.get(b.id)!.has(a.id)) continue; // ordered by a dependency: not parallel
     const hit = a.paths.flatMap((p) => b.paths.filter((q) => overlaps(p, q)).map((q) => p + ' / ' + q))[0];
     if (hit) errs.push('independent tasks ' + a.id + ' and ' + b.id + ' have overlapping paths (' + hit + '): add a dependency or split the paths');
+    if (a.manifests && b.manifests) errs.push('independent tasks ' + a.id + ' and ' + b.id + ' both change dependency manifests ("manifests": true): make one depend on the other so lockfile edits are serialised');
   }
   // [run] ACs are proven by executing the delivery: they belong in exactly one task, run last, that mixes in no test ACs
   const modes = acModes(o.spec), runTasks = tasks.filter((t) => t.acs.some((a) => modes.get(a)?.mode === 'run'));
