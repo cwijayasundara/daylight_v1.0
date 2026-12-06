@@ -6,23 +6,24 @@ import { append, auditFile } from './lib/events.ts';
 import { reviewed, recordReview } from './reviewledger.ts';
 
 /** Runs a review at most once per intent (the PR branch by default): a repeat returns the stored artefact unless force is set. */
-export function capture(cwd: string, kind: 'code-review' | 'security-review', level = 'medium', target = '', o: { intent?: string; force?: boolean } = {}) {
+export function capture(cwd: string, kind: 'code-review' | 'security-review', level = 'medium', target = '', o: { intent?: string; force?: boolean; range?: string } = {}) {
   const intent = o.intent || target || 'default';
   const prior = o.force ? undefined : reviewed(cwd, intent, kind);
   if (o.force && reviewed(cwd, intent, kind)) append(auditFile(cwd), { kind: 'x_review_forced', phase: 'review', review: kind, intent });
   if (prior) { append(auditFile(cwd), { kind: 'x_review_skipped', phase: 'review', review: kind, intent, file: prior.file, reason: 'already reviewed this intent; fixes are verified, not re-reviewed' }); return { file: prior.file, status: 0, skipped: true as const }; }
   const hasOrigin = !!process.env.DAYLIGHT_CLAUDE || spawnSync('git', ['rev-parse', '--verify', '-q', 'origin/HEAD'], { cwd, encoding: 'utf8' }).status === 0;
-  const cmd = kind === 'code-review' ? ('/code-review ' + level + ' ' + target).trim()
+  const cmd = o.range ? 'Review the changes in `git diff ' + o.range + '` (a fix for earlier review findings) for ' + (kind === 'security-review' ? 'security vulnerabilities' : 'correctness bugs') + '. Report findings as a JSON array of {"file","line","summary","severity","repro"} or [] if none.'
+    : kind === 'code-review' ? ('/code-review ' + level + ' ' + target).trim()
     : hasOrigin ? '/security-review'
     : 'Perform a thorough security review of the changes on this branch compared to its base commit (inspect `git diff` against the base branch). Report any security vulnerabilities as a JSON array of {"file","line","summary","repro"} or [] if none.';
   const r = spawnSync(process.env.DAYLIGHT_CLAUDE || 'claude', ['-p', cmd, '--output-format', 'json', '--allowedTools', 'Read,Grep,Glob,Bash'], { cwd, encoding: 'utf8' });
   let text = r.stdout, usage = null, cost = null;
   try { const j = JSON.parse(r.stdout); text = String(j.result ?? ''); usage = j.usage ?? null; cost = j.total_cost_usd ?? null; } catch { /* raw */ }
   mkdirSync(join(cwd, '.daylight/reviews'), { recursive: true });
-  const file = join(cwd, '.daylight/reviews', kind + '.txt');
+  const file = join(cwd, '.daylight/reviews', kind + (o.range ? '.' + intent : '') + '.txt');
   writeFileSync(file, text);
   if (r.status === 0 && text) recordReview(cwd, { kind, intent, file, level });
-  append(auditFile(cwd), { kind: 'x_review', phase: 'review', review: kind, file, bytes: text.length, usage, cost_usd: cost });
+  append(auditFile(cwd), { kind: 'x_review', phase: 'review', review: kind, file, bytes: text.length, usage, cost_usd: cost, ...(o.range ? { range: o.range, intent } : {}) });
   append(auditFile(cwd), { kind: 'x_usage', phase: 'review', model: kind, ...(usage == null && cost == null ? { usage: null, cost_usd: null, unmetered: true } : { usage, cost_usd: cost }) });
   return { file, status: r.status ?? 1, skipped: false as const };
 }

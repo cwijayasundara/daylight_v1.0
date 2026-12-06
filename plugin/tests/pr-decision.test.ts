@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gate2, findingFeedback, type Evidence } from '../src/pr-decision.ts';
+import { fixTag } from '../src/reviewledger.ts';
 import { findingKey as keyOf } from '../src/reviewledger.ts';
 
 const good: Evidence = {
@@ -63,7 +64,8 @@ test('gate2: an important finding a passed fix task addressed no longer blocks',
   assert.equal(again.decision, 'approve');
 });
 test('findingFeedback: the fix task gets the repro, or else the failure scenario, never "repro: undefined"', () => {
-  assert.equal(findingFeedback({ file: 'a.py', line: 3, summary: 'crash', repro: 'call a(None)' }), '- a.py:3 crash (repro: call a(None))');
+  const f0 = { file: 'a.py', line: 3, summary: 'crash', repro: 'call a(None)' };
+  assert.equal(findingFeedback(f0), '- [' + fixTag(f0) + '] a.py:3 crash (repro: call a(None))');
   const s = findingFeedback(JSON.parse(important)[0]);
   assert.match(s, /scripts\/smoke\.py:22 smoke overwrites the real report \(scenario: a deploy after/); assert.doesNotMatch(s, /undefined/);
 });

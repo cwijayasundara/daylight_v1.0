@@ -1,6 +1,6 @@
 // Reuses: parseFindings/classify from review.ts (AC-60 blocking rule). Glue: Gate 2 as a pure function of evidence, so approval is deterministic and testable.
 import { parseFindings, classify } from './review.ts';
-import { findingKey } from './reviewledger.ts';
+import { findingKey, fixTag } from './reviewledger.ts';
 
 export interface Evidence {
   matrix: { ac: string; result: string }[];
@@ -9,13 +9,13 @@ export interface Evidence {
   judge: 'pass' | 'fail' | 'inconclusive' | 'missing';
   /** raw reviewer output by kind; a missing key means the review did not run */
   reviews: Record<string, string | undefined>;
-  /** findingKey()s of blocking findings a passed fix task already addressed (reviews are not re-run to confirm) */
+  /** findingKey()s of blocking findings a fix task closed on evidence (closedFindings) */
   addressed?: string[];
 }
 export interface Gate2Result { decision: 'approve' | 'reject'; reasons: string[]; blocking: any[]; advisory: any[] }
 const REVIEWS = ['code-review', 'security-review'];
 /** One line per finding for the fix task: the repro when there is one, else the reviewer's failure scenario. */
-export const findingFeedback = (f: any): string => '- ' + f.file + ':' + f.line + ' ' + (f.summary ?? '') + (f.repro ? ' (repro: ' + f.repro + ')' : f.failure_scenario ? ' (scenario: ' + f.failure_scenario + ')' : '');
+export const findingFeedback = (f: any): string => '- [' + fixTag(f) + '] ' + f.file + ':' + f.line + ' ' + (f.summary ?? '') + (f.repro ? ' (repro: ' + f.repro + ')' : f.failure_scenario ? ' (scenario: ' + f.failure_scenario + ')' : '');
 
 export function gate2(e: Evidence): Gate2Result {
   const reasons: string[] = [];
@@ -26,7 +26,8 @@ export function gate2(e: Evidence): Gate2Result {
   if (e.scopeErrors.length) reasons.push('scope drift: ' + e.scopeErrors.join('; '));
   if (e.judge !== 'pass') reasons.push('run judge verdict is ' + e.judge);
   const findings: any[] = [];
-  for (const k of REVIEWS) { const t = e.reviews[k]; if (t === undefined) reasons.push(k + ' is missing'); else findings.push(...parseFindings(t)); }
+  for (const k of REVIEWS) if (e.reviews[k] === undefined) reasons.push(k + ' is missing');
+  for (const t of Object.values(e.reviews)) if (t !== undefined) findings.push(...parseFindings(t)); // base reviews plus re-reviews of each fix diff (code-review.fix1 ...)
   const done = new Set(e.addressed ?? []), all = classify(findings);
   const blocking = all.blocking.filter((f) => !done.has(findingKey(f))), advisory = all.advisory;
   if (blocking.length) reasons.push(blocking.length + ' blocking finding(s): ' + blocking.map((f) => f.file + ':' + f.line).join(', '));

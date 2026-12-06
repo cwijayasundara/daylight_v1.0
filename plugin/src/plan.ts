@@ -1,6 +1,6 @@
 // Reuses: Superpowers writing-plans produces the tasks; this only checks AC coverage (AC-36).
 import { readFileSync } from 'node:fs';
-export interface Task { id: string; title: string; acs: string[]; paths: string[]; deps: string[]; size?: 'small' | 'medium' | 'large'; risky?: boolean; tdd?: boolean; feedback?: string; docs?: boolean; manifests?: boolean }
+export interface Task { id: string; title: string; acs: string[]; paths: string[]; deps: string[]; size?: 'small' | 'medium' | 'large'; risky?: boolean; tdd?: boolean; feedback?: string; docs?: boolean; manifests?: boolean; fix?: boolean }
 export const loadPlan = (f: string): Task[] => JSON.parse(readFileSync(f, 'utf8')).tasks;
 export const acIds = (spec: string) => [...spec.matchAll(/\*\*(AC-\d+)\*\*/g)].map((m) => m[1]);
 export function checkPlan(spec: string, tasks: Task[]): string[] {
@@ -19,7 +19,8 @@ export function acModes(spec: string): Map<string, AcMode> {
 const CODE_PATH = /^(src|tests?|lib|app)\/|^(?!scripts\/).*\.(tsx?|jsx?|py|mjs|cjs)$/;
 const tagged = (spec: Map<string, AcMode>, t: Pick<Task, 'acs'>) => t.acs.some((a) => spec.has(a)) && [...spec.values()].some((m) => m.mode !== 'test');
 /** tdd: write failing tests first. run: proven by executing the delivery. none: nothing to prove before merge. */
-export function taskMode(t: Pick<Task, 'acs' | 'paths' | 'tdd'>, modes: Map<string, AcMode> = new Map()): 'tdd' | 'run' | 'none' {
+export function taskMode(t: Pick<Task, 'acs' | 'paths' | 'tdd'> & { fix?: boolean }, modes: Map<string, AcMode> = new Map()): 'tdd' | 'run' | 'none' {
+  if (t.fix && t.tdd !== false) return 'tdd'; // a review-findings fix proves itself with regression tests that fail first
   if (t.tdd === false || !t.acs.length) return 'none';
   if (tagged(modes, t)) {
     const ms = t.acs.map((a) => modes.get(a)?.mode ?? 'test');

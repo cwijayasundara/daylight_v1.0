@@ -1,5 +1,5 @@
 // Reuses: gh (PR create/merge), /code-review + /security-review artefacts, the audit log. Glue: required-section assembly and the head-SHA merge check.
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { auditFile, runId } from './lib/events.ts';
@@ -8,6 +8,7 @@ import { render } from './trace.ts';
 import { prSatisfied } from './gate.ts';
 import { git } from './worktree.ts';
 import { MANIFEST } from './contract.ts';
+import { readLedger, findingKey } from './reviewledger.ts';
 import { parseFindings, classify } from './review.ts';
 
 export function buildBody(cwd: string): { body: string; missing: string[] } {
@@ -23,10 +24,14 @@ export function buildBody(cwd: string): { body: string; missing: string[] } {
     const f = join(cwd, '.daylight/reviews', k + '.txt');
     if (existsSync(f)) parts.push('## /' + k + '\n' + readFileSync(f, 'utf8') + '\n'); else missing.push('/' + k + ' output');
   }
-  const found = ['code-review', 'security-review'].flatMap((k) => { const f = join(cwd, '.daylight/reviews', k + '.txt'); return existsSync(f) ? parseFindings(readFileSync(f, 'utf8')).map((x) => ({ ...x, from: k })) : []; });
+  const rdir = join(cwd, '.daylight/reviews'), reviewFiles = existsSync(rdir) ? readdirSync(rdir).filter((n) => /^(code|security)-review(\.[\w-]+)?\.txt$/.test(n)) : [];
+  const found = reviewFiles.flatMap((n) => parseFindings(readFileSync(join(rdir, n), 'utf8')).map((x) => ({ ...x, from: n.replace(/\.txt$/, '') })));
   if (found.length) {
-    const { blocking, advisory } = classify(found), line = (x: any) => '- ' + (x.file ?? '?') + ':' + (x.line ?? '?') + ' [' + (x.severity ?? 'n/a') + ', ' + x.from + '] ' + String(x.summary ?? '').slice(0, 240) + (x.repro ? ' (repro: ' + x.repro + ')' : '');
-    parts.push('## Review findings (blocking needs file, line and a reproducing command; everything else is advisory)\n### Blocking (' + blocking.length + ')\n' + (blocking.map(line).join('\n') || '_none_') + '\n### Advisory (' + advisory.length + ')\n' + (advisory.map(line).join('\n') || '_none_') + '\n');
+    const led = readLedger(cwd), done = new Set(led.addressed), all = classify(found), seen = new Set<string>();
+    const uniq = (xs: any[]) => xs.filter((x) => { const k = findingKey(x); if (seen.has(k)) return false; seen.add(k); return true; });
+    const addressed = uniq(all.blocking.filter((x) => done.has(findingKey(x)))), blocking = uniq(all.blocking.filter((x) => !done.has(findingKey(x)))), advisory = all.advisory;
+    const line = (x: any) => '- ' + (x.file ?? '?') + ':' + (x.line ?? '?') + ' [' + (x.severity ?? 'n/a') + ', ' + x.from + '] ' + String(x.summary ?? '').slice(0, 240) + (x.repro ? ' (repro: ' + x.repro + ')' : '');
+    parts.push('## Review findings (blocking needs file, line and a reproducing command; everything else is advisory)\n### Blocking (' + blocking.length + ')\n' + (blocking.map(line).join('\n') || '_none_') + '\n### Addressed (' + addressed.length + ')\n' + (addressed.map((x) => line(x) + ' — closed by ' + (led.addressedBy?.[findingKey(x)] ?? 'a fix round') + ' (regression test red before the fix)').join('\n') || '_none_') + '\n### Advisory (' + advisory.length + ')\n' + (advisory.map(line).join('\n') || '_none_') + '\n');
   }
   if (evs.some((e) => e.kind === 'x_degraded_evaluator' || e.kind === 'degraded_evaluator')) parts.unshift('> WARNING: some verdicts were produced by the fallback evaluator model (degraded). A human decision is required.\n');
   const hist = [

@@ -1,8 +1,9 @@
 // Reuses: every Daylight module (this is only the sequencing, G16), claude -p for authoring/approvals, git, docker via deploy.ts.
 import { spawnSync, spawn } from 'node:child_process';
-import { addressedKeys, markAddressed } from './reviewledger.ts';
+import { addressedKeys, markAddressed, closedFindings } from './reviewledger.ts';
+import { parseFindings, classify as classifyFindings } from './review.ts';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
@@ -163,18 +164,33 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
     return null;
   };
   const reviewText = () => ['code-review', 'security-review'].map((k) => { const f = join(cwd, '.daylight/reviews', k + '.txt'); return existsSync(f) ? '## ' + k + '\n' + readFileSync(f, 'utf8').slice(0, 6000) : ''; }).join('\n');
-  const fixTask = async (round: number, feedback: string): Promise<boolean> => {
-    // ADR-019: a fix task is a normal task (generator + evaluator + sensors) fed the cited findings; broad paths, kept out of plan.json with unique id per session.
+  /** ADR-019: a fix task is a normal task (generator + evaluator + sensors) with broad paths, kept out of plan.json with a unique id per session.
+   *  kind 'findings': fed review findings, it must prove each with a FIX-tagged regression test that fails first; both reviews then re-read only the fix diff,
+   *  and a finding is marked addressed only on that evidence (closedFindings). kind 'checks' (sensors, trace, judge) has no red step. */
+  const fixTask = async (round: number, feedback: string, kind: 'findings' | 'checks', fed: any[] = []): Promise<boolean> => {
     rs.fixCount = (rs.fixCount ?? 0) + 1; save();
-    const t = { id: 'fix' + rs.fixCount, title: 'Address review findings (round ' + round + ')', acs: [] as string[], paths: ['src/', 'tests/', 'scripts/', 'docs/', 'package.json', 'Dockerfile', 'docker-compose.yml', '.dockerignore', ...DOC_FILES], deps: [] as string[], size: 'medium' as const, tdd: false, feedback };
+    const pre = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+    const t = { id: 'fix' + rs.fixCount, title: 'Address ' + (kind === 'findings' ? 'review findings' : 'failed checks') + ' (round ' + round + ')', acs: [] as string[], paths: ['src/', 'tests/', 'scripts/', 'docs/', 'package.json', 'Dockerfile', 'docker-compose.yml', '.dockerignore', ...DOC_FILES], deps: [] as string[], size: 'medium' as const, tdd: kind === 'findings' ? undefined : false, fix: kind === 'findings', feedback };
     const s = await ph('fix', () => runInner(cwd, [t], cfg, { spec: join(dir, 'spec.md'), integrate: true, phase: 'fix', sensors: (wt) => sense(wt, docs) }));
-    return s[t.id] === 'passed';
+    if (s[t.id] !== 'passed') return false;
+    if (kind === 'findings') {
+      const range = pre + '..' + git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+      await ph('review', () => Promise.all(['code-review', 'security-review'].map((k) => cmdAsync(['review', 'capture', '--kind', k, '--target', branch, '--intent', t.id, '--range', range]))));
+      const fresh = ['code-review', 'security-review'].flatMap((k) => { const p = join(cwd, '.daylight/reviews', k + '.' + t.id + '.txt'); return existsSync(p) ? parseFindings(readFileSync(p, 'utf8')) : []; });
+      const newBlocking = classifyFindings(fresh).blocking, closed = closedFindings(cwd, t.id, fed, newBlocking);
+      markAddressed(cwd, closed, t.id);
+      append(f, { kind: 'x_findings_addressed', phase: 'fix', task: t.id, count: closed.length, fed: fed.length, new_blocking: newBlocking.length });
+    }
+    return true;
   };
   const gate2Evidence = (): Evidence => {
     const rd = (p: string) => (existsSync(join(cwd, p)) ? readFileSync(join(cwd, p), 'utf8') : undefined);
     const tr = rd('.daylight/trace.json');
     const judge = [...loadEvents(f)].reverse().find((e) => e.kind === 'verdict' && e.role === 'judge')?.verdict;
-    return { matrix: tr ? JSON.parse(tr).rows : [], sensorsOk: true, scopeErrors: [], judge: judge === 'pass' || judge === 'fail' || judge === 'inconclusive' ? judge : 'missing', reviews: { 'code-review': rd('.daylight/reviews/code-review.txt'), 'security-review': rd('.daylight/reviews/security-review.txt') }, addressed: addressedKeys(cwd) };
+    const rdir = join(cwd, '.daylight/reviews'), extra = existsSync(rdir) ? readdirSync(rdir).filter((n) => /^(code|security)-review\.[\w-]+\.txt$/.test(n)) : [];
+    const reviews: Record<string, string | undefined> = { 'code-review': rd('.daylight/reviews/code-review.txt'), 'security-review': rd('.daylight/reviews/security-review.txt') };
+    for (const n of extra) reviews[n.replace(/\.txt$/, '')] = rd('.daylight/reviews/' + n); // re-reviews of each fix diff
+    return { matrix: tr ? JSON.parse(tr).rows : [], sensorsOk: true, scopeErrors: [], judge: judge === 'pass' || judge === 'fail' || judge === 'inconclusive' ? judge : 'missing', reviews, addressed: addressedKeys(cwd) };
   };
   const rounds = Math.min(2, cfg.retries.design);
   let tier: 'low' | 'medium' | 'high' = 'low', head = '', prDone = false;
@@ -183,7 +199,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   if (humanDone) { head = resumedHead; tier = classify(git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean), '', cfg).tier ?? 'low'; append(f, { kind: 'x_human_gate_kept', phase: 'gate2', head, tier }); }
   for (let round = 0; !humanDone && round <= rounds; round++) {
     const bad = await checks();
-    if (bad) { if (bad.stage === 'scope' || round === rounds) return stop(bad.stage, bad.msg); if (!(await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg))) return stop('fix', 'fix task not passed'); continue; }
+    if (bad) { if (bad.stage === 'scope' || round === rounds) return stop(bad.stage, bad.msg); if (!(await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg, 'checks'))) return stop('fix', 'fix task not passed'); continue; }
     const changed = git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean);
     tier = classify(changed, '', cfg).tier ?? 'low';
     append(f, { kind: 'x_tier', phase: 'pr', tier, changed: changed.length });
@@ -211,9 +227,8 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
     if (st === 'escalated') return stop('gate2', 'Gate 2 escalated to a human after repeated rejections');
     if (st === 'approved') break;
     if (round === rounds) return stop('gate2', 'Gate 2 still rejecting after ' + rounds + ' fix rounds: ' + d.feedback);
-    if (!(await fixTask(round + 1, 'Gate 2 reviewer rejected:\n' + d.feedback + '\n' + reviewText()))) return stop('fix', 'fix task not passed');
-    // ship-style: the two reviews ran once; a passed fix task (generator, evaluator, sensors) closes the findings it was fed, so Gate 2 does not need a second review
-    markAddressed(cwd, g2.blocking); append(f, { kind: 'x_findings_addressed', phase: 'fix', count: g2.blocking.length });
+    // findings are closed on evidence inside fixTask; a reject without blocking findings (the high-tier approver) still needs a fix, with no findings to close
+    if (!(await fixTask(round + 1, 'Gate 2 reviewer rejected:\n' + d.feedback + '\n' + reviewText(), g2.blocking.length ? 'findings' : 'checks', g2.blocking))) return stop('fix', 'fix task not passed');
   }
   const sat = cmd(['gate', 'satisfied', 'pr', '--tier', tier, '--head', head]);
   if (sat.status !== 0) return stop('gate2', 'Gate 2 not satisfied (a human decision is needed): ' + sat.stdout);

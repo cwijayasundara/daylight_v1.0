@@ -9,7 +9,7 @@ import { extractJson } from './lib/json.ts';
 import { generatorContext } from './context.ts';
 import { scopeViolations, repeatsPrevious, classifyFailure, editablePaths } from './contract.ts';
 import { redAtBase } from './tdd.ts';
-import { append, auditFile } from './lib/events.ts';
+import { append, auditFile, readEvents } from './lib/events.ts';
 import { taskMode, acModes, type Task } from './plan.ts';
 import { verifyDelivery } from './delivery.ts';
 import { tddInstruction, generatorContract, evaluatorPrompt } from './context.ts';
@@ -74,8 +74,9 @@ export async function runTask(cwd: string, t: Task, cfg: any, opts: Opts = {}): 
     }
     if (mode !== 'run' && !diff.trim()) computational.push('the attempt changed nothing relative to the task start: there is nothing to evaluate (behaviour already present, or the task has no work)');
     if (tdd && diff.trim()) { // TDD by evidence: the new tests must fail on the base tree (commit order is irrelevant)
-      const rb = redAtBase(cwd, wt.base, wt.branch, cfg.sensors.commands.tests ?? 'npm test', { filesCmd: cfg.sensors.commands.test_files }); append(file, { kind: 'x_red_at_base', phase, task: t.id, attempt: n, ok: rb.ok, outcome: rb.kind, msg: rb.msg });
-      if (!rb.ok) computational.push(rb.msg);
+      const rb = redAtBase(cwd, wt.base, wt.branch, cfg.sensors.commands.tests ?? 'npm test', { filesCmd: cfg.sensors.commands.test_files, ...(t.fix ? { tag: /FIX-[0-9a-f]{8}|AC-\d+/ } : {}) }); append(file, { kind: 'x_red_at_base', phase, task: t.id, attempt: n, ok: rb.ok, outcome: rb.kind, msg: rb.msg, tags: rb.tags ?? [] });
+      const waived = t.fix && !rb.ok && readEvents(file).some((e) => e.kind === 'x_tdd_waiver' && e.task === t.id && /FIX-[0-9a-f]{8}/.test(String(e.reason ?? ''))); // an untestable finding, named by its tag
+      if (!rb.ok && !waived) computational.push(rb.msg);
     }
     if (opts.sensors) { const s = await opts.sensors(wt.path, t); if (!s.ok) computational.push(s.messages); }
     if (mode === 'run' && !computational.length) { // a delivery is proven by running it: build, health, smoke (no LLM can judge that)

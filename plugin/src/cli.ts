@@ -149,7 +149,7 @@ if (cmd === 'config') {
   console.log(T.render(rows)); if (rows.some((r) => r.result !== 'PASS')) process.exit(1);
 } else if (cmd === 'review') {
   const R = await import('./review.ts'); const { readFileSync } = await import('node:fs');
-  if (rest[0] === 'capture') { const r = R.capture(process.cwd(), opt('kind') as any, opt('level'), opt('target'), { intent: opt('intent'), force: flag('force') }); console.log(r.file); }
+  if (rest[0] === 'capture') { const r = R.capture(process.cwd(), opt('kind') as any, opt('level'), opt('target'), { intent: opt('intent'), force: flag('force'), range: opt('range') }); console.log(r.file); }
   else console.log(JSON.stringify(R.classify(JSON.parse(readFileSync(rest[1], 'utf8')))));
 } else if (cmd === 'judge') {
   const J = await import('./judge.ts'); const { resolveConfig } = await import('./config.ts');
