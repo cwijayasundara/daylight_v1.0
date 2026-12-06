@@ -114,5 +114,8 @@
   },
   "inner": {
     "max_parallel": 2
+  },
+  "notify": {
+    "command": ""
   }
 }

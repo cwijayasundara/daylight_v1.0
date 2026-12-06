@@ -17,6 +17,7 @@ import { prdCheck } from './design.ts';
 import { ingest } from './ingest.ts';
 import { request, agentDecide, decide, verifyGate, humanApprovedHead, humanDesignApproved } from './gate.ts';
 import { load, resetGates } from './state.ts';
+import { requestHuman } from './notify.ts';
 import { loadPlan, isFastPath, fastPlan } from './plan.ts';
 import { runInner, claude, parseResult, usageFields } from './loop.ts';
 import { runFast } from './sensors.ts';
@@ -44,8 +45,8 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   const oldRs = existsSync(rsFile) ? JSON.parse(readFileSync(rsFile, 'utf8')) : null;
   if (oldRs?.run === run && o.base.startsWith('daylight/run-')) o = { ...o, base: oldRs.base }; // resumed from inside the run branch: the real base is recorded
   const input = createHash('sha256').update(readFileSync(arg, 'utf8') + '\n' + o.base).digest('hex');
-  let rs: any = { run, base: o.base, input, phases: {}, tasks: {} };
-  if (o.resume && oldRs?.run === run) { if (oldRs.input === input) rs = oldRs; else append(f, { kind: 'x_resume_invalid', phase: 'resume', reason: 'PRD or base changed; checkpoints discarded' }); }
+  let rs: any = { run, base: o.base, input, prd: arg, phases: {}, tasks: {} };
+  if (o.resume && oldRs?.run === run) { if (oldRs.input === input) rs = { ...oldRs, prd: oldRs.prd ?? arg }; else append(f, { kind: 'x_resume_invalid', phase: 'resume', reason: 'PRD or base changed; checkpoints discarded' }); }
   else resetGates(cwd); // bug 6: gate counters and approvals belong to one run
   const save = () => { mkdirSync(dirname(rsFile), { recursive: true }); writeFileSync(rsFile, JSON.stringify(rs, null, 2)); };
   const mark = (n: string) => { rs.phases[n] = true; save(); };
@@ -62,6 +63,14 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
     return out;
   };
   const stop = (stage: string, msg: string): Result => { append(f, { kind: 'x_stop_run', phase: stage, msg }); return { ok: false, stage, msg, report: writeReport() }; };
+  /** A stop that waits on a person: write the gate request with the one command to run, and notify. */
+  const stopHuman = (stage: string, msg: string, gate: 'design' | 'pr' | 'escalation', evidence: string[]): Result => {
+    const how = gate === 'design' ? 'node ' + CLI + ' approve design [--feedback "..."]   (or: reject design --feedback "...")'
+      : gate === 'pr' ? 'node ' + CLI + ' approve pr   (or: reject pr --feedback "...", then: node ' + CLI + ' run ' + arg + ' --resume)'
+      : 'fix the cause, then: DAYLIGHT_RUN=' + run + ' node ' + CLI + ' run ' + arg + ' --resume';
+    requestHuman(cwd, cfg, { gate, subject: 'daylight run ' + run + ' needs you at ' + stage + ': ' + msg.split('\n')[0].slice(0, 120), evidence, command: how });
+    return stop(stage, msg);
+  };
   const ask = async (phase: string, model: string, effort: string, prompt: string, tools = authorTools) => {
     const r = await claude(['-p', prompt, '--model', model, '--effort', effort, '--plugin-dir', PLUGIN, '--output-format', 'json', '--allowedTools', tools], cwd, { DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_RUN: run });
     const p = parseResult(r.stdout); append(f, { kind: 'x_usage', phase, model, ...usageFields(p.usage, p.cost) }); return p.text;
@@ -103,7 +112,8 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
     request(cwd, 'design'); decide(cwd, 'design', { decision: 'approve', source: 'agent', feedback: '', scores: {}, dir, cap: cfg.retries.design, model: 'frozen' });
     return load(cwd).gates.design;
   }) : await ph('design', async () => {
-    let feedback = '';
+    const prior = load(cwd).gates.design, lastHuman = (prior.decisions ?? []).at(-1);
+    let feedback = prior.status === 'rejected' && lastHuman?.source === 'human' ? 'A human reviewer rejected the previous design: ' + (prior.feedback ?? '') : '';
     for (let rev = 0; rev < cfg.retries.design; rev++) {
       const brown = existsSync(join(cwd, '.daylight/ingest/conventions.md'));
       await ask('design', cfg.models.design, cfg.effort.design,
@@ -117,7 +127,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
       else { const err = agentDecide(cwd, 'design', dir, cfg); if (err) return stop('gate1', err); }
       const g = load(cwd).gates.design;
       if (g.status === 'approved') return g;
-      if (g.status === 'escalated') return stop('gate1', 'design escalated to a human after ' + g.rejections + ' rejections');
+      if (g.status === 'escalated') return stopHuman('gate1', 'design escalated to a human after ' + g.rejections + ' rejections', 'design', ['intent.md', 'spec.md', 'architecture.md'].map((n) => join(cfg.design_dir, n)));
       feedback = g.feedback ?? '';
     }
     return stop('gate1', 'design not approved within the retry cap');
@@ -125,7 +135,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   if ('ok' in design && design.ok === false) return design as Result;
   if (!designDone) { git(cwd, ['add', '-A', cfg.design_dir, 'docs/wiki']); git(cwd, ['commit', '-q', '-m', 'daylight: approved design artefacts\n\nDaylight-Run: ' + run]); }
   mark('design');
-  if (cfg.gates.design.human_required && !humanDesignApproved(cwd, dir)) return stop('gate1', 'a human decision is required for the design gate (gates.design.human_required)');
+  if (cfg.gates.design.human_required && !humanDesignApproved(cwd, dir)) return stopHuman('gate1', 'a human decision is required for the design gate (gates.design.human_required)', 'design', ['intent.md', 'spec.md', 'architecture.md'].map((n) => join(cfg.design_dir, n)));
   { const s = stopIf('design'); if (s) return s; }
 
   const planDone = !!rs.phases.plan && existsSync(join(cwd, '.daylight/plan.json'));
@@ -142,13 +152,18 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   });
   if (!existsSync(join(cwd, '.daylight/plan.json'))) return stop('plan', 'no plan produced');
   if (!planDone && !fast) { const fin = [cmd(['plan', 'check', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')]), cmd(['plan', 'lint', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')])].find((c) => c.status !== 0); if (fin) return stop('plan', 'the plan still fails its checks after 3 attempts:\n' + fin.stderr); }
+  if (rs.gate1Feedback && !rs.gate1Applied) { // the human's Gate 1 notes reach every task, once
+    const pf = join(cwd, '.daylight/plan.json'), plan = JSON.parse(readFileSync(pf, 'utf8'));
+    for (const t of plan.tasks) t.feedback = (t.feedback ? t.feedback + '\n\n' : '') + 'Design reviewer notes (apply where they concern this task):\n' + rs.gate1Feedback;
+    writeFileSync(pf, JSON.stringify(plan, null, 2)); rs.gate1Applied = true; save();
+  }
   mark('plan'); { const s = stopIf('plan'); if (s) return s; }
   const docs = cfg.docs?.required !== false; // every app ships README.md, ARCHITECTURE.md and .env_template; the last task writes them
   const tasks = docs ? markDocsTask(join(cwd, '.daylight/plan.json')) : loadPlan(join(cwd, '.daylight/plan.json'));
   const sense = async (wt: string, withDocs: boolean) => { const r = runFast(wt, cfg, undefined, { docs: withDocs, cacheRoot: cwd }); return { ok: r.ok, messages: r.results.flatMap((x) => x.messages).join('\n') }; };
 
   const status = rs.phases.inner ? Object.fromEntries(tasks.map((t) => [t.id, 'passed'])) : await ph('inner', () => runInner(cwd, tasks, cfg, { spec: join(dir, 'spec.md'), integrate: true, resume: o.resume, done: Object.keys(rs.tasks).filter((id) => rs.tasks[id] === 'passed'), onTask: (id: string, s: string) => { rs.tasks[id] = s; save(); }, sensors: (wt, t) => sense(wt, docs && !!t.docs) }));
-  if (Object.values(status).some((s) => s !== 'passed')) return stop('inner', 'tasks not passed: ' + JSON.stringify(status));
+  if (Object.values(status).some((s) => s !== 'passed')) return stopHuman('inner', 'tasks not passed: ' + JSON.stringify(status), 'escalation', ['.daylight/audit/' + run + '.jsonl']);
   mark('inner'); { const s = stopIf('inner'); if (s) return s; }
 
   const remote = git(cwd, ['remote']).stdout.trim() !== '';
@@ -201,9 +216,14 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   const resumedHead = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   const humanDone = humanApprovedHead(cwd, resumedHead); // bug 3: a human approval of this exact head is final; do not re-run checks or the agent approver over it
   if (humanDone) { head = resumedHead; tier = classify(git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean), '', cfg).tier ?? 'low'; append(f, { kind: 'x_human_gate_kept', phase: 'gate2', head, tier }); }
+  const prGate = load(cwd).gates.pr, lastPr = (prGate.decisions ?? []).at(-1);
+  if (!humanDone && prGate.status === 'rejected' && lastPr?.source === 'human' && lastPr.head === resumedHead) { // a person rejected this exact head: their words drive one fix round first
+    append(f, { kind: 'x_human_fix', phase: 'fix', head: resumedHead, feedback: prGate.feedback ?? '' });
+    if (!(await fixTask(1, 'A human reviewer rejected the PR:\n' + (prGate.feedback ?? ''), 'checks'))) return stopHuman('fix', 'fix task for the human review not passed', 'escalation', ['.daylight/audit/' + run + '.jsonl']);
+  }
   for (let round = 0; !humanDone && round <= rounds; round++) {
     const bad = await checks();
-    if (bad) { if (bad.stage === 'scope' || round === rounds) return stop(bad.stage, bad.msg); if (!(await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg, 'checks'))) return stop('fix', 'fix task not passed'); continue; }
+    if (bad) { if (bad.stage === 'scope' || round === rounds) return stopHuman(bad.stage, bad.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']); if (!(await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg, 'checks'))) return stopHuman('fix', 'fix task not passed', 'escalation', ['.daylight/audit/' + run + '.jsonl']); continue; }
     const changed = git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean);
     tier = classify(changed, '', cfg).tier ?? 'low';
     append(f, { kind: 'x_tier', phase: 'pr', tier, changed: changed.length });
@@ -228,19 +248,19 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
       decide(cwd, 'pr', { decision: d.decision, source: 'agent', feedback: d.feedback, scores: d.scores, dir, cap: cfg.retries.design, model: cfg.models.approver, head });
     });
     const st = load(cwd).gates.pr.status;
-    if (st === 'escalated') return stop('gate2', 'Gate 2 escalated to a human after repeated rejections');
+    if (st === 'escalated') return stopHuman('gate2', 'Gate 2 escalated to a human after repeated rejections', 'pr', ['.daylight/pr-body.md', '.daylight/trace.json', '.daylight/reviews/']);
     if (st === 'approved') break;
-    if (round === rounds) return stop('gate2', 'Gate 2 still rejecting after ' + rounds + ' fix rounds: ' + d.feedback);
+    if (round === rounds) return stopHuman('gate2', 'Gate 2 still rejecting after ' + rounds + ' fix rounds: ' + d.feedback, 'pr', ['.daylight/pr-body.md', '.daylight/trace.json', '.daylight/reviews/']);
     // findings are closed on evidence inside fixTask; a reject without blocking findings (the high-tier approver) still needs a fix, with no findings to close
-    if (!(await fixTask(round + 1, 'Gate 2 reviewer rejected:\n' + d.feedback + '\n' + reviewText(), g2.blocking.length ? 'findings' : 'checks', g2.blocking))) return stop('fix', 'fix task not passed');
+    if (!(await fixTask(round + 1, 'Gate 2 reviewer rejected:\n' + d.feedback + '\n' + reviewText(), g2.blocking.length ? 'findings' : 'checks', g2.blocking))) return stopHuman('fix', 'fix task not passed', 'escalation', ['.daylight/audit/' + run + '.jsonl']);
   }
   const sat = cmd(['gate', 'satisfied', 'pr', '--tier', tier, '--head', head]);
-  if (sat.status !== 0) return stop('gate2', 'Gate 2 not satisfied (a human decision is needed): ' + sat.stdout);
+  if (sat.status !== 0) return stopHuman('gate2', 'Gate 2 not satisfied (a human decision is needed): ' + sat.stdout, 'pr', ['.daylight/pr-body.md', '.daylight/trace.json', '.daylight/reviews/']);
   git(cwd, ['checkout', '-q', o.base]);
   const mg = await ph('merge', () => cmd(['pr', 'merge', '--branch', branch, '--tier', tier, '--base', o.base, ...(remote ? [] : ['--local'])]));
   if (mg.status !== 0) return stop('merge', mg.stderr);
   const dep = await ph('deploy', () => cmd(['deploy', '--head', head]));
-  append(f, { kind: 'x_deploy_result', phase: 'deploy', ok: dep.status === 0, out: (dep.stdout + dep.stderr).slice(-300) });
+  append(f, { kind: 'x_deploy_result', phase: 'deploy', ok: dep.status === 0, head, out: (dep.stdout + dep.stderr).slice(-300) });
   await ph('reflect', () => cmd(['reflect', '--run', run]));
   return dep.status === 0 ? { ok: true, stage: 'done', msg: 'deployed; ' + dep.stdout.trim(), report: writeReport() } : stop('deploy', dep.stdout + dep.stderr);
 }

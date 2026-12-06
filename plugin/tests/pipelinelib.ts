@@ -24,6 +24,12 @@ export function fixture(fast = false, patchYaml: (y: string) => string = (y) => 
     return { code: r.status, res, err: r.stderr, out: r.stdout };
   };
   const count = (k: string) => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l === k || l.startsWith(k + ':')).length : 0);
-  return { d, run, count, aux };
+  const dl = (args: string[], run = 'e1', extra: Record<string, string> = {}) => {
+    const env: Record<string, string> = { ...process.env, DAYLIGHT_RUN: run, DAYLIGHT_CLAUDE: claude, DAYLIGHT_DOCKER: docker, STUB_LOG: log, STUB_CLI: join(PLUGIN, 'src/cli.ts'), ...extra } as any;
+    delete env.NODE_TEST_CONTEXT; delete env.DAYLIGHT_AUDIT_ROOT;
+    const r = spawnSync('node', [join(PLUGIN, 'src/cli.ts'), ...args], { cwd: d, env, encoding: 'utf8', timeout: 240000 });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
+  return { d, run, count, aux, dl };
 }
 

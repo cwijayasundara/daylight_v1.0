@@ -232,6 +232,13 @@ if (cmd === 'config') {
   const r = await runPipeline(process.cwd(), rest[0], cfg, { base, agents: flag('agents'), resume: flag('resume'), stopAfter: opt('stop-after'), designFrom: opt('design-from'), planFrom: opt('plan-from') });
   const out = opt('summary-out'); if (out) { const { readdirSync, existsSync } = await import('node:fs'); writeFileSync(out, JSON.stringify(summarize(auditFile(process.cwd(), runId()), { run: runId(), command: 'daylight run ' + rest[0] + (flag('agents') ? ' --agents' : ''), prd: rest[0], design: existsSync('docs/design') ? readdirSync('docs/design').filter((n) => !n.startsWith('.')) : [], result: r }), null, 2)); }
   console.log(JSON.stringify(r)); process.exit(r.ok ? 0 : 1);
+} else if (cmd === 'approve' || cmd === 'reject') {
+  const A = await import('./approve.ts'); const { resolveConfig } = await import('./config.ts');
+  const gate = rest[0] as 'design' | 'pr';
+  if (gate !== 'design' && gate !== 'pr') fail('usage: daylight ' + cmd + ' <design|pr> [--feedback "..."]' + (cmd === 'approve' ? ' [--no-resume]' : ''));
+  const cfg = resolveConfig(process.cwd(), { config: opt('config') });
+  const r: any = cmd === 'approve' ? await A.approve(process.cwd(), cfg, gate, { feedback: opt('feedback'), resume: !flag('no-resume') }) : await A.reject(process.cwd(), cfg, gate, { feedback: opt('feedback') ?? '' });
+  console.log(JSON.stringify(r)); if (!r.ok) process.exit(1);
 } else if (cmd === 'selfcheck' && rest[0] === 'no-codemode-var') {
   const hits = noCodeModeVar(PLUGIN);
   if (hits.length) fail('Code Mode variable referenced in: ' + hits.join(', '));

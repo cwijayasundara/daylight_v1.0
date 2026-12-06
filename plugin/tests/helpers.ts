@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+process.env.DAYLIGHT_NOTIFY ??= 'off'; // never pop desktop notifications from the suite
 export const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const CM_VAR = ['CLAUDE_CODE', 'EXPERIMENTAL', 'CODE_MODE'].join('_');
 export const tmp = () => mkdtempSync(join(tmpdir(), 'daylight-'));

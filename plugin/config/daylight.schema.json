@@ -176,6 +176,16 @@
         }
       }
     },
+    "notify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Shell command run when a run waits for a human (DAYLIGHT_SUBJECT and DAYLIGHT_GATE_REQUEST are set). Empty: a macOS notification on darwin, nothing elsewhere. DAYLIGHT_NOTIFY=off disables."
+        }
+      }
+    },
     "inner": {
       "type": "object",
       "additionalProperties": false,
