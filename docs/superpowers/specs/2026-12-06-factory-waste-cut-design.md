@@ -83,6 +83,8 @@ Each change ships with factory tests and is behaviour-preserving for the checks.
 - The delivery task stays last and depends on all the others.
 - `runInner` already schedules by deps. Add `inner.max_parallel` (default 2) so concurrent worktrees running the suite don't starve the machine.
 - An integration merge conflict still escalates, as it does today.
+- **Manifests.** A task that needs to change a dependency manifest is marked `"manifests": true` in the plan. `plan lint` rejects two such tasks that could run at the same time, so lockfile edits are always serialised.
+- **Gate 1 feedback.** A human's Gate 1 feedback (`approve --feedback`) is copied into every task's `feedback` automatically, replacing today's manual step.
 
 ### 3. Fix rounds that can pass (`pipeline.ts` `fixTask`, `pr.ts` `buildBody`, `review.ts`, `reviewledger.ts`)
 
@@ -100,6 +102,19 @@ Each change ships with factory tests and is behaviour-preserving for the checks.
 - `buildBody` lists findings addressed by a passed fix (with fix id and commit) under "Addressed", not under "Blocking".
 - The body is regenerated after every fix round. This fixes factory bug 2.
 
+### 3d. Rules settled in review (builder questions)
+
+**Fix tests are tagged `FIX-<findingKey>`.**
+- For a fix task, `redAtBase` accepts `AC-n` or `FIX-` tags. `trace` ignores `FIX-` tags.
+- Fix rounds triggered by a sensor, trace or judge failure stay in today's mode: a coverage or lint failure cannot produce a test that fails first. Only review findings and Gate 2 rejections require test-first.
+
+**When a blocking finding counts as closed:**
+- the fix task passed;
+- its `FIX-` test was red at the pre-fix head and green after, or the fix task recorded a waiver that names the finding;
+- the scoped re-review raised no new blocking finding.
+
+**If the re-review raises a new blocking finding**, it feeds the next fix round under the existing cap of 2. At the cap, the run stops with a gate request; a finding is never closed on trust.
+
 ### 4. Factory bugs behind the manual steps (`gate.ts`, `state.ts`, `pipeline.ts`, `pr.ts`, `contract.ts`, `sensors.ts`)
 
 | # | Bug | Fix |
@@ -109,7 +124,8 @@ Each change ships with factory tests and is behaviour-preserving for the checks.
 | 4 | `gates.design.human_required` is ignored | After agent approval, stop with a gate request (change 5) until a human decision is recorded |
 | 5 | Command timeout fixed at 120 s unless an env var is set | New config `sensors.cmd_timeout_s` (default 600); the env var still overrides |
 | 6 | Gate state carries over between runs | A new run id (not `--resume`) resets `gates.design` and `gates.pr` |
-| 7 | Low and medium tier merge on agent approval even when a human gate is configured | `gates.pr.human_required: true` requires a human decision at every tier |
+| 7 | Low and medium tier merge on agent approval even when `human_after_agent: true` is configured (`gatePolicy` honours it only at high tier) | `human_after_agent: true` requires a human decision after the agent approves, at every tier. `human_required` keeps its current meaning. The Opus PR approver still runs at high tier only, as today (ADR-022); this change adds no approver calls |
+| 9 | Triage sizes a PRD by how many paths it mentions and ignores its acceptance criteria. 01d (57 ACs) was sized "small, low tier", so it took the fast path: deterministic design approval, one task for every AC, no human gate | A PRD with more than 12 distinct ACs is never `small`, so it never takes the fast path. 01d's `daylight.yaml` also sets `fast_path: false` |
 | 8 | `pr merge --local` reports `merged` while leaving the base untouched when run from another branch | Check out the base, merge, verify `merge-base --is-ancestor head base`; on failure return an error, never `merged` |
 
 ### 5. Human touch points (`pipeline.ts`, `cli.ts`, new `notify.ts`)
@@ -119,7 +135,10 @@ Each change ships with factory tests and is behaviour-preserving for the checks.
 - The file holds what is being decided, where the evidence is, and the one exact command to run.
 - The factory then runs a notification: config `notify.command`, default `osascript -e 'display notification ...'` on macOS, nothing elsewhere.
 
-**b. `daylight approve <gate> [--feedback ..]`.**
+**b. `daylight approve <gate> [--feedback ..]` and `daylight reject <gate> --feedback ..`.**
+- `approve --feedback` means approve with feedback.
+- `reject design` resumes the run into a design revision carrying the feedback.
+- `reject pr` resumes the run into a fix round carrying the feedback.
 - One command records a human decision.
 - For `pr`, it performs the post-gate steps in order: `satisfied` → merge → deploy → reflect. It is idempotent and stops at the first failure.
 - For `design`, it records the decision and resumes the run in the background, logging to `.daylight/run-<id>.log`.
@@ -131,7 +150,8 @@ Each change ships with factory tests and is behaviour-preserving for the checks.
 
 - Usage is logged under the caller's phase, so fix rounds show under `fix`.
 - Review capture records the usage of both reviews.
-- New audit event `x_cmd {label, seconds, cached}` for every test-suite or sensor command.
+- New audit event `x_cmd {label, seconds, cached}` for every test-suite or sensor command the harness runs. The generator's own test runs are counted from hook `tool_pre` Bash events whose command contains the configured test command, so change 1d shows up in the numbers.
+- When the CLI result carries no usage (e.g. `/code-review` run through subagents), the event records `unmetered: true`, and the summary lists unmetered calls instead of showing $0.
 - New `x_human_wait {gate, seconds}`, measured from gate request to decision.
 - `summarize` reports totals:
   - wall time and $ per phase;
@@ -153,14 +173,15 @@ Each change ships with factory tests and is behaviour-preserving for the checks.
 
 ## Measurement
 
-- The benchmark is Auto-Resolve run **01d-replay**. It is held at the design stage with Gate 1 already decided by the Fable approver, and it resumes on the optimized factory.
+- The benchmark is Auto-Resolve run **01d-replay**. It is held at the design stage with Gate 1 already decided by the Fable approver, and it resumes on the optimized factory with `fast_path: false`, so the LLM planner, parallel tasks and the full checks run.
+- Change 7's design-prompt trim cannot be measured on 01d, because its design already ran. It is measured on 02a.
 - Compare against 01c, normalised per task:
   - wall time per phase;
   - $ per phase;
   - full-suite runs;
   - fix rounds and whether they passed;
   - human touch points and wait.
-- 01d's `daylight.yaml` gains `sensors.commands.test_files`, `sensors.cmd_timeout_s`, `gates.pr.human_required: true`, `inner.max_parallel: 2` and `notify`.
+- 01d's `daylight.yaml` gains `fast_path: false`, `sensors.commands.test_files`, `sensors.cmd_timeout_s`, `gates.pr.human_required: true`, `inner.max_parallel: 2` and `notify`.
 
 ## Order of work
 
