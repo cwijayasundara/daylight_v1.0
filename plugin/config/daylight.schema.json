@@ -217,6 +217,7 @@
         },
         "commands": {
           "type": "object",
+          "description": "Sensor name -> shell command. Special key test_files: a command with {files} that runs only the given test files; the test-first proof uses it instead of the full tests command.",
           "additionalProperties": {
             "type": "string"
           }

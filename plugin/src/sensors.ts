@@ -8,8 +8,9 @@ import { append, auditFile, SECRETS } from './lib/events.ts';
 import { globRe } from './tiers.ts';
 import { srcFiles } from './lib/files.ts';
 import { docsCheck } from './docs.ts';
+import { treeKey, cacheGet, cachePut, saveTestsOutput } from './sensorcache.ts';
 
-export interface Res { name: string; ok: boolean; messages: string[] }
+export interface Res { name: string; ok: boolean; messages: string[]; out?: string }
 const lineOf = (s: string, i: number) => s.slice(0, i).split('\n').length;
 
 const START = /(?:function\s+([\w$]+)\s*\([^)]*\)[^{;]*\{)|(?:(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=>{]+)?=>\s*\{)|(?:^[ \t]*(?:(?:public|private|protected|static|async)\s+)*([\w$]+)\s*\([^)]*\)\s*(?::\s*[^{;]+)?\{)/gm;
@@ -37,12 +38,28 @@ export function runCmd(name: string, cmd: string, cwd: string, cfg?: any): Res {
   const t0 = Date.now(), r = spawnSync('bash', ['-c', cmd], { cwd, env, encoding: 'utf8', timeout: limit * 1000 });
   append(auditFile(cwd), { kind: 'x_cmd', phase: 'sensors', label: name, seconds: (Date.now() - t0) / 1000, cached: false });
   if (r.error && (r.error as any).code === 'ETIMEDOUT') return { name, ok: false, messages: [name + ' timed out after ' + limit + 's -> a hanging command is a failure: find what blocks (open handles, watch mode, network)'] };
-  if (r.status === 0) return { name, ok: true, messages: [] };
-  const tail = (r.stdout + r.stderr).trim().split('\n').slice(-6).join(' | ');
-  return { name, ok: false, messages: [name + ' failed (exit ' + r.status + '): ' + tail + ' -> fix the failing ' + name + ' output above'] };
+  const out = (r.stdout ?? '') + (r.stderr ?? '');
+  if (r.status === 0) return { name, ok: true, messages: [], out };
+  const tail = out.trim().split('\n').slice(-6).join(' | ');
+  return { name, ok: false, messages: [name + ' failed (exit ' + r.status + '): ' + tail + ' -> fix the failing ' + name + ' output above'], out };
 }
 /** o.docs adds the run-ready docs check (docs.ts); it runs on the task that owns the docs and on the finished branch, not on earlier tasks. */
-export function runFast(cwd: string, cfg: any, only?: string[], o: { docs?: boolean } = {}): { ok: boolean; results: Res[] } {
+export function runFast(cwd: string, cfg: any, only?: string[], o: { docs?: boolean; cacheRoot?: string } = {}): { ok: boolean; results: Res[] } {
+  const key = !only && o.cacheRoot ? treeKey(cwd, cfg, String(!!o.docs)) : null, testsKey = key && treeKey(cwd, cfg, '');
+  const hit = key ? cacheGet(o.cacheRoot!, key) : undefined;
+  if (hit) {
+    append(auditFile(cwd), { kind: 'x_cmd', phase: 'sensors', label: 'sensors', seconds: 0, cached: true });
+    for (const r of hit.results) append(auditFile(cwd), { kind: 'sensor', phase: 'sensors', name: r.name, ok: r.ok, messages: r.messages.slice(0, 5), cached: true });
+    return hit;
+  }
+  const out = runFastUncached(cwd, cfg, only, o);
+  const tests = out.results.find((r) => r.name === 'tests');
+  if (testsKey && tests?.out !== undefined) saveTestsOutput(o.cacheRoot!, testsKey, tests.out);
+  if (key) cachePut(o.cacheRoot!, key, out.results);
+  for (const r of out.results) delete r.out;
+  return out;
+}
+function runFastUncached(cwd: string, cfg: any, only?: string[], o: { docs?: boolean } = {}): { ok: boolean; results: Res[] } {
   const s = cfg.sensors, files = srcFiles(cwd), results: Res[] = [];
   const want = (n: string) => !only || only.includes(n);
   const rel = (f: string) => relative(cwd, f);

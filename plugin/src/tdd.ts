@@ -38,18 +38,22 @@ export function recordRed(cwd: string, task: string, cmd: string, waive?: string
 }
 
 /** TDD by evidence, not by commit order: the branch's new/changed test files must fail on the base tree (red) and, via the sensors, pass on the branch. Tests that already pass at base are accepted and reported as already satisfied. */
-export function redAtBase(cwd: string, base: string, branch: string, testCmd: string): { ok: boolean; kind: 'red' | 'already' | 'fail'; msg: string } {
+const q = (f: string) => "'" + f.replace(/'/g, "'\\''") + "'";
+/** o.filesCmd runs only the changed test files ({files}, each single-quoted) instead of the whole suite, so suite-wide gates (coverage) cannot fake red. o.tag is what makes a test file count as tagged. */
+export function redAtBase(cwd: string, base: string, branch: string, testCmd: string, o: { filesCmd?: string; tag?: RegExp } = {}): { ok: boolean; kind: 'red' | 'already' | 'fail'; msg: string } {
+  const tag = o.tag ?? /AC-\d+/;
   const mb = git(cwd, ['merge-base', base, branch]).stdout.trim() || base;
   const files = git(cwd, ['diff', '--name-only', '--diff-filter=AM', mb + '..' + branch]).stdout.split('\n').filter((f) => f && TEST.test(f));
   if (!files.length) return { ok: false, kind: 'fail', msg: 'no test file was added or changed: write tests whose names contain their AC id for each behaviour AC (tests/ is always allowed)' };
-  if (!files.some((f) => /AC-\d+/.test(git(cwd, ['show', branch + ':' + f]).stdout))) return { ok: false, kind: 'fail', msg: 'the new test files carry no AC id: name each test with the AC it proves (AC-n)' };
+  if (!files.some((f) => tag.test(git(cwd, ['show', branch + ':' + f]).stdout))) return { ok: false, kind: 'fail', msg: 'the new test files carry no AC id: name each test with the AC it proves (AC-n)' };
   const tmp = mkdtempSync(join(tmpdir(), 'daylight-red-'));
   try {
     if (git(cwd, ['worktree', 'add', '-q', '--detach', tmp, mb]).status !== 0) return { ok: false, kind: 'fail', msg: 'could not create the base worktree to check red' };
     git(tmp, ['checkout', branch, '--', ...files]);
     if (existsSync(join(cwd, 'node_modules')) && !existsSync(join(tmp, 'node_modules'))) symlinkSync(join(cwd, 'node_modules'), join(tmp, 'node_modules'));
     const limit = limitFor(cwd), { NODE_TEST_CONTEXT: _c, ...env } = process.env;
-    const t0 = Date.now(), r = spawnSync('bash', ['-c', testCmd], { cwd: tmp, encoding: 'utf8', timeout: limit * 1000, env });
+    const cmd = o.filesCmd ? o.filesCmd.split('{files}').join(files.map(q).join(' ')) : testCmd;
+    const t0 = Date.now(), r = spawnSync('bash', ['-c', cmd], { cwd: tmp, encoding: 'utf8', timeout: limit * 1000, env });
     append(auditFile(cwd), { kind: 'x_cmd', phase: 'inner', label: 'red-at-base', seconds: (Date.now() - t0) / 1000, cached: false });
     if (r.error && (r.error as any).code === 'ETIMEDOUT') return { ok: false, kind: 'fail', msg: 'test command timed out after ' + limit + 's on the base tree' };
     return r.status === 0 ? { ok: true, kind: 'already', msg: 'the new tests already pass on the base tree: behaviour was already present' } : { ok: true, kind: 'red', msg: 'new tests fail on the base tree (red) as required' };

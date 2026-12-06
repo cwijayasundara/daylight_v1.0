@@ -140,7 +140,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   mark('plan'); { const s = stopIf('plan'); if (s) return s; }
   const docs = cfg.docs?.required !== false; // every app ships README.md, ARCHITECTURE.md and .env_template; the last task writes them
   const tasks = docs ? markDocsTask(join(cwd, '.daylight/plan.json')) : loadPlan(join(cwd, '.daylight/plan.json'));
-  const sense = async (wt: string, withDocs: boolean) => { const r = runFast(wt, cfg, undefined, { docs: withDocs }); return { ok: r.ok, messages: r.results.flatMap((x) => x.messages).join('\n') }; };
+  const sense = async (wt: string, withDocs: boolean) => { const r = runFast(wt, cfg, undefined, { docs: withDocs, cacheRoot: cwd }); return { ok: r.ok, messages: r.results.flatMap((x) => x.messages).join('\n') }; };
 
   const status = rs.phases.inner ? Object.fromEntries(tasks.map((t) => [t.id, 'passed'])) : await ph('inner', () => runInner(cwd, tasks, cfg, { spec: join(dir, 'spec.md'), integrate: true, resume: o.resume, done: Object.keys(rs.tasks).filter((id) => rs.tasks[id] === 'passed'), onTask: (id: string, s: string) => { rs.tasks[id] = s; save(); }, sensors: (wt, t) => sense(wt, docs && !!t.docs) }));
   if (Object.values(status).some((s) => s !== 'passed')) return stop('inner', 'tasks not passed: ' + JSON.stringify(status));
@@ -150,7 +150,7 @@ export async function runPipeline(cwd: string, arg: string, cfg: any, o: { base:
   const planFile = join(cwd, '.daylight/plan.json');
   const checks = async (): Promise<Result | null> => {
     const noteFail = (r: Result | null) => { if (r) append(f, { kind: 'x_check', phase: r.stage, stage: r.stage, ok: false, msg: r.msg.slice(0, 400) }); return r; };
-    const gate = await ph('sensors', () => { const r = runFast(cwd, cfg, undefined, { docs }); return { ok: r.ok, msg: r.results.flatMap((x) => x.messages).join('\n') }; });
+    const gate = await ph('sensors', () => { const r = runFast(cwd, cfg, undefined, { docs, cacheRoot: cwd }); return { ok: r.ok, msg: r.results.flatMap((x) => x.messages).join('\n') }; });
     if (!gate.ok) return noteFail({ ok: false, stage: 'sensors', msg: gate.msg });
     const tr = await ph('trace', () => cmd(['trace', '--spec', join(dir, 'spec.md')])); if (tr.status !== 0) return noteFail({ ok: false, stage: 'trace', msg: tr.stdout });
     const sc = cmd(['scope', 'check', '--plan', planFile, '--base', o.base]); if (sc.status !== 0) return { ok: false, stage: 'scope', msg: sc.stderr };

@@ -139,9 +139,12 @@ if (cmd === 'config') {
   const cfg = resolveConfig(process.cwd(), { config: opt('config') });
   const baseTest = cfg.sensors.commands.tests ?? 'node --test';
   const cmdline = opt('cmd') ?? baseTest + (/node\s+--test/.test(baseTest) && !/test-reporter/.test(baseTest) ? ' --test-reporter=tap' : '');
-  const { readEvents, auditFile } = await import('./lib/events.ts'); const evs = readEvents(auditFile(process.cwd()));
+  const { readEvents, auditFile, append } = await import('./lib/events.ts'); const evs = readEvents(auditFile(process.cwd()));
   const sensors: Record<string, boolean> = {}; for (const e of evs) if (e.kind === 'sensor') sensors[e.name] = !!e.ok; // latest result per sensor
-  const rows = T.matrix(readFileSync(opt('spec')!, 'utf8'), T.runTests(process.cwd(), cmdline), { delivery: evs.some((e) => e.kind === 'x_delivery' && e.ok === true), sensors });
+  const { treeKey, loadTestsOutput } = await import('./sensorcache.ts'), tk = opt('cmd') ? null : treeKey(process.cwd(), cfg, '');
+  const saved = tk ? loadTestsOutput(process.cwd(), tk) : undefined, savedResults = saved ? T.parseTap(saved) : [];
+  if (savedResults.length) append(auditFile(process.cwd()), { kind: 'x_cmd', phase: 'trace', label: 'trace', seconds: 0, cached: true }); // the sensors stage already ran this exact tree
+  const rows = T.matrix(readFileSync(opt('spec')!, 'utf8'), savedResults.length ? savedResults : T.runTests(process.cwd(), cmdline), { delivery: evs.some((e) => e.kind === 'x_delivery' && e.ok === true), sensors });
   mkdirSync(join(process.cwd(), '.daylight'), { recursive: true }); writeFileSync(join(process.cwd(), '.daylight/trace.json'), JSON.stringify({ rows }, null, 2));
   console.log(T.render(rows)); if (rows.some((r) => r.result !== 'PASS')) process.exit(1);
 } else if (cmd === 'review') {

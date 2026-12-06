@@ -74,7 +74,7 @@ export async function runTask(cwd: string, t: Task, cfg: any, opts: Opts = {}): 
     }
     if (mode !== 'run' && !diff.trim()) computational.push('the attempt changed nothing relative to the task start: there is nothing to evaluate (behaviour already present, or the task has no work)');
     if (tdd && diff.trim()) { // TDD by evidence: the new tests must fail on the base tree (commit order is irrelevant)
-      const rb = redAtBase(cwd, wt.base, wt.branch, cfg.sensors.commands.tests ?? 'npm test'); append(file, { kind: 'x_red_at_base', phase, task: t.id, attempt: n, ok: rb.ok, outcome: rb.kind, msg: rb.msg });
+      const rb = redAtBase(cwd, wt.base, wt.branch, cfg.sensors.commands.tests ?? 'npm test', { filesCmd: cfg.sensors.commands.test_files }); append(file, { kind: 'x_red_at_base', phase, task: t.id, attempt: n, ok: rb.ok, outcome: rb.kind, msg: rb.msg });
       if (!rb.ok) computational.push(rb.msg);
     }
     if (opts.sensors) { const s = await opts.sensors(wt.path, t); if (!s.ok) computational.push(s.messages); }
