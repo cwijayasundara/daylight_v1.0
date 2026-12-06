@@ -84,6 +84,9 @@ The [architecture diagram](docs/factory-architecture.svg) shows the full loop; t
 | `daylight doctor` | Verify your environment (node, claude, docker, git) |
 | `daylight config --resolved` | Show the merged `daylight.yaml` configuration |
 | `daylight gate present \| decide` | Inspect/approve a human gate (design or PR) |
+| `daylight approve design [--feedback "..."] [--no-resume]` | Record a human Gate 1 approval; the feedback is added to every plan task; the run resumes in the background (log `.daylight/run-<id>.log`) |
+| `daylight approve pr` | Record a human Gate 2 approval for the run branch head, then check it is satisfied, merge, deploy and reflect. Safe to re-run: done steps report `already` |
+| `daylight reject <design\|pr> --feedback "..."` | Record a human rejection; on `--resume` the design is redone with the feedback, or a fix round runs on it |
 | `daylight ledger --check` | Verify the hash-chained audit log |
 | `daylight propcheck [--src <glob>] [--suite <path>] [--min 0.5]` | Properties-mutation vacuity check: the property suite must be green and kill at least `--min` of the source mutants; exit 1 on fail |
 | `daylight replay --cases <dir> --configs a.yaml,b.yaml [--n 3]` | Re-run frozen fixture plans under each config; per-case cost/sensors/verdict table plus a Pareto summary (pass rate, cost, cost per pass) |
@@ -114,6 +117,24 @@ DAYLIGHT_RUN=run1 node /path/to/daylight-factory/plugin/src/cli.ts run prd.md --
 # Frozen-plan run (skip design/plan model calls; test the inner loop cheaply)
 DAYLIGHT_RUN=run1 node /path/to/daylight-factory/plugin/src/cli.ts run prd.md --agents --design-from docs/design --plan-from .daylight/plan.json --stop-after inner
 ```
+
+### When a run waits for you
+
+Every stop that needs a person (design `human_required`, Gate 2 needing a human, an escalated task, the fix-round cap) writes `.daylight/gate-request.md` with the evidence paths and the one command to run, and sends a notification: `notify.command` in `daylight.yaml` (it gets `DAYLIGHT_SUBJECT` and `DAYLIGHT_GATE_REQUEST`), a macOS notification by default, nothing when `DAYLIGHT_NOTIFY=off`. A failed notification never fails the run. The run summary reports human touch points and wait minutes.
+
+### Configuration keys that control cost and speed
+
+| Key | Default | Effect |
+|---|---|---|
+| `inner.max_parallel` | 2 | Tasks with no dependency between them run at the same time, up to this many. Plan lint requires their non-test paths to be disjoint |
+| `sensors.commands.test_files` | unset | Command with `{files}` (each single-quoted) that runs only given test files. The test-first proof runs the new test files with it instead of the whole suite, so suite-wide gates such as coverage cannot fake a red |
+| `sensors.cmd_timeout_s` | 600 | Seconds a sensor or test command may run (`DAYLIGHT_CMD_TIMEOUT_S` overrides) |
+| `gates.pr.human_required` | false | A human Gate 2 decision at every tier (`human_after_agent` applies above low tier only) |
+| `notify.command` | "" | See above |
+
+Sensor results are cached under `.daylight/sensors/` by committed tree and sensor config, and reused only for a byte-identical clean tree; the trace stage reuses the tests output the sensors stage saved. A plan task may set `"manifests": true` to edit root dependency manifests and lockfiles; a task that no other task can run beside may edit them anyway; two concurrent tasks may never both be marked. Triage counts AC, FR and NFR ids: more than 12 makes a PRD at least medium, so it skips the fast path.
+
+Fix rounds driven by review findings are test-first: each finding carries a `[FIX-xxxxxxxx]` id, the fix must add a regression test named with it that fails on the pre-fix tree, both reviews re-read only the fix diff, and a finding is closed only on that evidence (or a waiver naming the id). The PR body lists closed findings under **Addressed** and dependency-manifest changes in their own section.
 
 > **Tip:** Always run from a fresh throwaway branch at your baseline commit — runs squash-merge into their base branch, and preflight refuses a base that already contains the feature.
 

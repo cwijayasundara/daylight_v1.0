@@ -233,6 +233,18 @@ The Daylight definition (daylight.yaml, rubrics, deny-lists, skills) is versione
 
 **Efficiency** (`daylight efficiency <run>`, `--json`, `--strict`): every `x_usage` event lands in one phase × role × model cost cell, with unpriced calls as the only residual, and six deterministic anti-patterns are scanned from the ledger: `over_budget_prompt`, `repeated_tool_calls`, `attempt_churn`, `cold_cache`, `idle_gap` (human-gate waits excluded) and `degraded_evaluator`. Both appear in the HTML report and feed `reflect` as `category: efficiency` lessons for the dream job.
 
+## 9a. Waste cut (2026-12-06)
+
+Measured on Auto-Resolve 01c (91 min, about $14): the suite ran 4-5 times per attempt, tasks ran one at a time, fix rounds could not pass, and the summary under-counted spend. Changes, all behind tests:
+
+- **Metering.** Every model call records `x_usage` under the phase that paid for it (fix rounds as `fix`); a call without usage is flagged `unmetered` instead of counted as free. `runCmd`, red-at-base and trace emit `x_cmd`; `summarize().totals` reports seconds, cost, unmetered calls, harness and generator suite runs, cache hits, and human touch points and wait.
+- **One full test run per attempt.** Red-at-base runs only the changed test files (`sensors.commands.test_files`); sensor results are cached by clean committed tree + sensor config (`sensorcache.ts`); trace parses the saved tests output for the same tree.
+- **Fix rounds that can pass.** Findings fixes are `tdd` with `FIX-` tags; both reviews re-read `pre..head` of the fix; `closedFindings` closes only red-proven or waived findings; Gate 2 parses the re-reviews; the PR body regenerates each round. The review ledger is updated under a lock with atomic writes (the two reviews are parallel processes).
+- **Parallel tasks.** The planner builds a dependency graph; `runInner` runs up to `inner.max_parallel`; plan lint forbids two concurrent `manifests` tasks.
+- **Gates and state.** Gates reset per run; design `human_required` is honoured; a human Gate 2 approval of HEAD survives `--resume` (ingest's config proposal is accepted only before design, so HEAD does not move); local merge checks out base and proves the head landed; command timeout is configurable.
+- **Human touch points.** `notify.ts` writes `.daylight/gate-request.md` and notifies; `approve.ts` records a human decision and finishes the waiting step (resume, or merge/deploy/reflect).
+- **Tokens.** Retries get the diff stat and a `git diff` pointer instead of up to 20 kB of diff; the design prompt names what to read and asks not to survey the repository.
+
 ## 10. Key decisions
 | ADR | Decision |
 |---|---|

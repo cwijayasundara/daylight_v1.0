@@ -41,6 +41,9 @@ Root causes: no pipeline test/resume (DONE in task 1); Gate 2 LLM is a non-deter
 ## Plan: steps 1-6 DONE
 Open items: high-tier body-only PR defects still go to a fix task; preflight cannot tell a port is held by the previous run's own container; triage sizes PRDs by body length so the fast path rarely triggers (use AC count); the same-failure-repeated stop covers only computational messages; failure class labels only harness vs generator; Gate 2 tests use synthetic tables. The bh8 run state was edited by hand once (t3 cleared) to re-run under fixed code.
 
+## Waste cut (2026-12-06, branch waste-cut)
+Plan: docs/superpowers/plans/2026-12-06-factory-waste-cut.md (spec in docs/superpowers/specs/). Done: metering, gate/state bugs 3/4/6/7, bugs 1/5/8/9, one test run per attempt, test-first fix rounds with re-review, parallel tasks, approve/reject + notifications, token trims. See ARCHITECTURE.md 9a. Open: audit appends from parallel processes can reuse event ids (hash-chain check may flag them); benchmark on Auto-Resolve 01d pending.
+
 ## Gotchas learned
 - Never edit plugin/src while a live run is in flight (subprocesses reload modules); a syntax slip crashed a run once.
 - A // comment inside a one-line edit swallowed the rest of the line once; apostrophes inside single-quoted strings broke pipeline.ts once: run npx tsc --noEmit after every edit.
