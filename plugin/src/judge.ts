@@ -37,7 +37,7 @@ export function scopeCheck(cwd: string, planFile: string, base: string): string[
     {
       const rec = startOf(cwd, t.id), from = (rec && git(cwd, ['merge-base', rec, 'daylight/' + t.id]).stdout.trim()) || git(cwd, ['reflog', 'show', '--format=%H', 'daylight/' + t.id]).stdout.trim().split('\n').pop() || base; // where the latest attempt started (a resumed task is rebased onto the run head), else where the branch was created
       for (const f of git(cwd, ['diff', '--name-only', from + '..daylight/' + t.id]).stdout.split('\n').filter(Boolean))
-      if (!isEditable(f, editablePaths(t, tasks))) errs.push(f + ' changed by task ' + t.id + ' outside its declared paths (' + editablePaths(t, tasks).join(', ') + ')');
+      if (!isEditable(f, editablePaths(t, tasks))) errs.push(f + ' changed by task ' + t.id + ' outside its declared paths (' + editablePaths(t, tasks).filter((p) => !p.startsWith('<')).join(', ') + ')');
     }
   }
   return errs;

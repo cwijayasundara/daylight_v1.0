@@ -7,6 +7,7 @@ import { load } from './metrics.ts';
 import { render } from './trace.ts';
 import { prSatisfied } from './gate.ts';
 import { git } from './worktree.ts';
+import { MANIFEST } from './contract.ts';
 import { parseFindings, classify } from './review.ts';
 
 export function buildBody(cwd: string): { body: string; missing: string[] } {
@@ -35,6 +36,9 @@ export function buildBody(cwd: string): { body: string; missing: string[] } {
     ...evs.filter((e) => e.kind === 'x_task_end' && /^fix/.test(String(e.task))).map((e) => '- ' + e.task + ' ' + e.status + ' after ' + e.attempts + ' attempt(s)'),
     ...evs.filter((e) => e.kind === 'x_tdd_waiver').map((e) => '- TDD waiver for ' + e.task + ': ' + e.reason),
   ];
+  const rsf = join(cwd, '.daylight/run-state.json'), base = existsSync(rsf) ? (JSON.parse(readFileSync(rsf, 'utf8')).base ?? 'main') : 'main';
+  const manifests = git(cwd, ['diff', '--name-only', base + '...HEAD']).stdout.split('\n').filter((f) => MANIFEST.test(f));
+  if (manifests.length) parts.push('## Dependency manifests changed\n' + manifests.map((f) => '- ' + f).join('\n') + '\n');
   if (hist.length) parts.push('## Run history (failed checks, rejected verdicts and fix rounds in this run)\n' + hist.join('\n') + '\n');
   parts.push('Daylight-Run: ' + runId());
   return { body: parts.join('\n'), missing };
@@ -63,9 +67,18 @@ export async function mergePr(cwd: string, cfg: any, o: { branch: string; tier: 
   const head = git(cwd, ['rev-parse', o.branch]).stdout.trim();
   const s = prSatisfied(cwd, cfg, o.tier, head);
   if (!s.ok) return { error: 'merge refused: ' + s.missing.join('; ') };
-  const r = o.local ? git(cwd, ['merge', '--no-ff', '-m', 'Merge ' + o.branch + '\n\nDaylight-Run: ' + runId(), o.branch]) : spawnSync(process.env.DAYLIGHT_GH || 'gh', ['pr', 'merge', o.branch, '--squash', '--delete-branch'], { cwd, encoding: 'utf8' });
-  if (o.local && r.status === 0) { /* merged into the checked-out base branch */ }
-  if (r.status !== 0) return { error: 'gh pr merge failed: ' + r.stderr };
+  if (o.local) { // bug 8: merge into base explicitly and prove it landed; a merge from the run branch into itself is a silent no-op
+    const base = o.base ?? 'main';
+    if (git(cwd, ['status', '--porcelain', '--untracked-files=no']).stdout.trim()) return { error: 'merge refused: the working tree has uncommitted changes to tracked files; commit or stash them first' };
+    const co = git(cwd, ['checkout', '-q', base]);
+    if (co.status !== 0) return { error: 'merge failed: could not check out ' + base + ': ' + co.stderr.trim() };
+    const m = git(cwd, ['merge', '--no-ff', '-m', 'Merge ' + o.branch + '\n\nDaylight-Run: ' + runId(), o.branch]);
+    if (m.status !== 0) { git(cwd, ['merge', '--abort']); return { error: 'merge failed: ' + (m.stderr || m.stdout).trim() }; }
+    if (git(cwd, ['merge-base', '--is-ancestor', head, base]).status !== 0) return { error: 'merge failed: ' + head.slice(0, 7) + ' is not on ' + base + ' after the merge' };
+  } else {
+    const r = spawnSync(process.env.DAYLIGHT_GH || 'gh', ['pr', 'merge', o.branch, '--squash', '--delete-branch'], { cwd, encoding: 'utf8' });
+    if (r.status !== 0) return { error: 'gh pr merge failed: ' + r.stderr };
+  }
   if (!o.local && o.base) {
     const pl = git(cwd, ['pull', '-q', '--ff-only', 'origin', o.base]); // bring the squashed merge into the local base
     if (pl.status !== 0) return { error: 'merged on the remote, but the local ' + o.base + ' could not fast-forward (diverged?); not deploying a stale tree: ' + pl.stderr.trim() };

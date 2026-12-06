@@ -5,19 +5,31 @@ import type { Task } from './plan.ts';
 export const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[jt]sx?$|(?:^|\/)test_[^/]+\.py$|_test\.(py|rs)$/;
 
 /** Paths a task may edit: its own plus those of every task in its dependency closure (they ran strictly earlier, so nothing can conflict). */
-export function editablePaths(t: Pick<Task, 'id' | 'paths' | 'deps'>, tasks: Pick<Task, 'id' | 'paths' | 'deps'>[]): string[] {
-  const seen = new Set<string>(), walk = (id: string) => { for (const d of tasks.find((x) => x.id === id)?.deps ?? []) if (!seen.has(d)) { seen.add(d); walk(d); } };
-  walk(t.id);
-  return [...new Set([...t.paths, ...tasks.filter((x) => seen.has(x.id)).flatMap((x) => x.paths)])];
+type TaskRef = Pick<Task, 'id' | 'paths' | 'deps'> & { manifests?: boolean };
+/** Root-level dependency manifests and lockfiles. */
+export const MANIFEST = /^(pyproject\.toml|uv\.lock|poetry\.lock|requirements[\w.-]*\.txt|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum)$/;
+const MANIFEST_MARK = '<manifests>';
+const closure = (id: string, tasks: TaskRef[]) => { const seen = new Set<string>(), walk = (x: string) => { for (const d of tasks.find((t) => t.id === x)?.deps ?? []) if (!seen.has(d)) { seen.add(d); walk(d); } }; walk(id); return seen; };
+/** Tasks that may run at the same time as t: neither is in the other's dependency closure. */
+export function concurrentWith<T extends TaskRef>(t: TaskRef, tasks: T[]): T[] {
+  const mine = closure(t.id, tasks);
+  return tasks.filter((x) => x.id !== t.id && !mine.has(x.id) && !closure(x.id, tasks).has(t.id));
 }
-export const isEditable = (f: string, editable: string[]) => TEST_FILE.test(f) || editable.some((p) => f === p || f.startsWith(p));
+/** Paths a task may edit: its own plus those of every task in its dependency closure (they ran strictly earlier, so nothing can conflict).
+ *  Root dependency manifests are editable when no task can run concurrently with this one, or when the plan marks it manifests: true (the planner then serialises it). */
+export function editablePaths(t: TaskRef, tasks: TaskRef[]): string[] {
+  const seen = closure(t.id, tasks);
+  const own = [...new Set([...t.paths, ...tasks.filter((x) => seen.has(x.id)).flatMap((x) => x.paths)])];
+  return t.manifests || concurrentWith(t, tasks).length === 0 ? [...own, MANIFEST_MARK] : own;
+}
+export const isEditable = (f: string, editable: string[]) => TEST_FILE.test(f) || (MANIFEST.test(f) && editable.includes(MANIFEST_MARK)) || editable.some((p) => p !== MANIFEST_MARK && (f === p || f.startsWith(p)));
 
 /** Messages for changed files that are outside what the task may edit or on the protected list. Test files are always allowed. */
 export function scopeViolations(files: string[], t: Pick<Task, 'id' | 'paths'>, protectedGlobs: string[], editable: string[] = t.paths): string[] {
   const out: string[] = [];
   for (const f of files) {
     if (protectedGlobs.some((g) => globRe(g).test(f))) { out.push(f + ' is a protected path (rubrics, sensor config, spec): the generator may not change it'); continue; }
-    if (!isEditable(f, editable)) out.push(f + ' changed by task ' + t.id + ' outside its declared paths (' + editable.join(', ') + ')');
+    if (!isEditable(f, editable)) out.push(MANIFEST.test(f) ? f + ' is a dependency manifest: task ' + t.id + ' may change it only if no other task runs concurrently or the plan marks it manifests: true' : f + ' changed by task ' + t.id + ' outside its declared paths (' + editable.filter((p) => p !== MANIFEST_MARK).join(', ') + ')');
   }
   return out;
 }

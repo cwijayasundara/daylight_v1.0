@@ -198,6 +198,12 @@
           "type": "integer",
           "minimum": 1
         },
+        "cmd_timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7200,
+          "description": "Seconds a sensor or test command may run before it is killed (default 600; DAYLIGHT_CMD_TIMEOUT_S overrides)"
+        },
         "slow_timeout_s": {
           "type": "integer",
           "minimum": 1,

@@ -22,13 +22,13 @@ export function tddInstruction(t: Task, cli: string, testCmd: string, mode: 'tdd
 
 /** What the generator may touch, stated once, in the same words the harness enforces. */
 export function generatorContract(t: Task, tasks: Task[]): string {
-  const own = t.paths, inherited = editablePaths(t, tasks).filter((p) => !own.includes(p));
-  return '\n## What you may edit\n- Your own paths: ' + own.join(', ') + '\n' + (inherited.length ? '- Files of the tasks you depend on (already merged; change them if your acceptance criteria need it): ' + inherited.join(', ') + '\n' : '') + '- Test files (tests/, *.test.ts) are always allowed.\n- Anything else is a scope violation.';
+  const all = editablePaths(t, tasks), own = t.paths, inherited = all.filter((p) => !own.includes(p) && !p.startsWith('<'));
+  return '\n## What you may edit\n- Your own paths: ' + own.join(', ') + '\n' + (inherited.length ? '- Files of the tasks you depend on (already merged; change them if your acceptance criteria need it): ' + inherited.join(', ') + '\n' : '') + (all.includes('<manifests>') ? '- Root dependency manifests and lockfiles (pyproject.toml, uv.lock, package.json, ...): add a dependency here if your task needs one.\n' : '- Dependency manifests and lockfiles are NOT yours to change (another task may run concurrently).\n') + '- Test files (tests/, *.test.ts) are always allowed.\n- Anything else is a scope violation.';
 }
 
 /** The whole evaluator prompt: rubric inline (the evaluator has no Skill tool), AC text, and what the harness already decided. */
 export function evaluatorPrompt(o: { task: Task; acText: string[]; editable: string[]; diff: string; rubric: string; extra?: string }): string {
   return 'Evaluate task ' + o.task.id + ': ' + o.task.title + '\n\n## Rubric\n' + o.rubric.trim() + '\n\n## Acceptance criteria of this task\n' + (o.acText.length ? o.acText.map((a) => '- ' + a).join('\n') : '- (none: judge the diff against the findings below)') +
-    '\n\n## Already established by the harness (do not re-judge)\nThe scope check, the TDD evidence and the sensors (tests, types, lint, complexity) have already passed for this diff. Files this task may edit: ' + o.editable.join(', ') + ' (plus test files). architecture.md is guidance: fail only against the acceptance criteria text above. Do not read .daylight/.' +
+    '\n\n## Already established by the harness (do not re-judge)\nThe scope check, the TDD evidence and the sensors (tests, types, lint, complexity) have already passed for this diff. Files this task may edit: ' + o.editable.map((p) => (p === '<manifests>' ? 'root dependency manifests' : p)).join(', ') + ' (plus test files). architecture.md is guidance: fail only against the acceptance criteria text above. Do not read .daylight/.' +
         '\n\n## Diff\n' + o.diff + '\n\nReply ONLY JSON {"verdict":"pass|fail","criteria":[{"id":"..","result":"pass|fail","cite":"file:line or test name"}],"feedback":".."}';
 }

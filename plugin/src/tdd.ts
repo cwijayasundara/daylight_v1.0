@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { git } from './worktree.ts';
 import { append, auditFile, readEvents, readLines } from './lib/events.ts';
+import { cmdTimeoutS } from './sensors.ts';
+import { resolveConfig } from './config.ts';
+const limitFor = (cwd: string) => { try { return cmdTimeoutS(resolveConfig(cwd)); } catch { return cmdTimeoutS(); } };
 
 const TEST = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[jt]sx?$/;
 const SRC = /\.(tsx?|jsx?|py)$/;
@@ -22,7 +25,7 @@ export function tddCheck(cwd: string, base: string, branch: string, task?: strin
   return errs;
 }
 export function recordRed(cwd: string, task: string, cmd: string, waive?: string): string | null {
-  const limit = Number(process.env.DAYLIGHT_CMD_TIMEOUT_S) || 120, r = spawnSync('bash', ['-c', cmd], { cwd, encoding: 'utf8', timeout: limit * 1000 });
+  const limit = limitFor(cwd), r = spawnSync('bash', ['-c', cmd], { cwd, encoding: 'utf8', timeout: limit * 1000 });
   if (r.error && (r.error as any).code === 'ETIMEDOUT') return 'test command timed out after ' + limit + 's: fix the hang (watch mode, open handles) before recording red';
   if (waive) {
     if (r.status !== 0) return 'tests fail: that is a real red, run without --waive';
@@ -45,7 +48,7 @@ export function redAtBase(cwd: string, base: string, branch: string, testCmd: st
     if (git(cwd, ['worktree', 'add', '-q', '--detach', tmp, mb]).status !== 0) return { ok: false, kind: 'fail', msg: 'could not create the base worktree to check red' };
     git(tmp, ['checkout', branch, '--', ...files]);
     if (existsSync(join(cwd, 'node_modules')) && !existsSync(join(tmp, 'node_modules'))) symlinkSync(join(cwd, 'node_modules'), join(tmp, 'node_modules'));
-    const limit = Number(process.env.DAYLIGHT_CMD_TIMEOUT_S) || 120, { NODE_TEST_CONTEXT: _c, ...env } = process.env;
+    const limit = limitFor(cwd), { NODE_TEST_CONTEXT: _c, ...env } = process.env;
     const t0 = Date.now(), r = spawnSync('bash', ['-c', testCmd], { cwd: tmp, encoding: 'utf8', timeout: limit * 1000, env });
     append(auditFile(cwd), { kind: 'x_cmd', phase: 'inner', label: 'red-at-base', seconds: (Date.now() - t0) / 1000, cached: false });
     if (r.error && (r.error as any).code === 'ETIMEDOUT') return { ok: false, kind: 'fail', msg: 'test command timed out after ' + limit + 's on the base tree' };

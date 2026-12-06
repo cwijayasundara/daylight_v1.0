@@ -30,9 +30,10 @@ const shingles = (body: string) => { const t = body.match(/[\w$]+|[^\s\w]/g) ?? 
 const jaccard = (a: Set<string>, b: Set<string>) => { let n = 0; for (const x of a) if (b.has(x)) n++; return n / (a.size + b.size - n || 1); };
 const verLt = (a: string, b: string) => { const p = (v: string) => v.replace(/^[^\d]*/, '').split('.').map(Number); const [x, y] = [p(a), p(b)]; for (let i = 0; i < 3; i++) { if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0); } return false; };
 
-export const cmdTimeoutS = () => Number(process.env.DAYLIGHT_CMD_TIMEOUT_S) || 120;
-export function runCmd(name: string, cmd: string, cwd: string): Res {
-  const limit = cmdTimeoutS(), { NODE_TEST_CONTEXT: _nested, ...env } = process.env; // strip: a nested node --test would otherwise exit 0 without grading (same trap as trace.runTests)
+/** Seconds a sensor or test command may run: DAYLIGHT_CMD_TIMEOUT_S, else sensors.cmd_timeout_s, else 600. */
+export const cmdTimeoutS = (cfg?: any) => Number(process.env.DAYLIGHT_CMD_TIMEOUT_S) || Number(cfg?.sensors?.cmd_timeout_s) || 600;
+export function runCmd(name: string, cmd: string, cwd: string, cfg?: any): Res {
+  const limit = cmdTimeoutS(cfg), { NODE_TEST_CONTEXT: _nested, ...env } = process.env; // strip: a nested node --test would otherwise exit 0 without grading (same trap as trace.runTests)
   const t0 = Date.now(), r = spawnSync('bash', ['-c', cmd], { cwd, env, encoding: 'utf8', timeout: limit * 1000 });
   append(auditFile(cwd), { kind: 'x_cmd', phase: 'sensors', label: name, seconds: (Date.now() - t0) / 1000, cached: false });
   if (r.error && (r.error as any).code === 'ETIMEDOUT') return { name, ok: false, messages: [name + ' timed out after ' + limit + 's -> a hanging command is a failure: find what blocks (open handles, watch mode, network)'] };
@@ -48,7 +49,7 @@ export function runFast(cwd: string, cfg: any, only?: string[], o: { docs?: bool
   const texts = files.map((f) => ({ f: rel(f), t: readFileSync(f, 'utf8') }));
   for (const n of s.required) {
     if (!want(n) || ['docs', 'secrets', 'complexity', 'duplication', 'layers', 'advisories', 'coverage'].includes(n)) continue;
-    results.push(s.commands[n] ? runCmd(n, s.commands[n], cwd) : { name: n, ok: false, messages: ['required sensor "' + n + '" has no command in daylight.yaml -> set sensors.commands.' + n] });
+    results.push(s.commands[n] ? runCmd(n, s.commands[n], cwd, cfg) : { name: n, ok: false, messages: ['required sensor "' + n + '" has no command in daylight.yaml -> set sensors.commands.' + n] });
   }
   if (s.required.includes('coverage') && want('coverage')) {
     const f = join(cwd, 'coverage/coverage-summary.json');
