@@ -15,7 +15,7 @@ const sh = (d: string, c: string) => spawnSync('bash', ['-c', c], { cwd: d, enco
 /** A bash gh: logs its arguments; `pr view` prints state.json or checks.json, `run view` prints run.log. */
 async function withGh<T>(fn: (g: { dir: string; set: (file: string, content: string) => void; checks: (head: string, rollup: any[]) => void; args: () => string; env: Record<string, string> }) => T | Promise<T>): Promise<T> {
   const dir = tmp(), log = join(dir, 'args.log');
-  const gh = put(dir, 'gh', '#!/bin/bash\necho "$@" >> ' + log + '\ncase "$1 $2" in\n"pr view") if [[ "$*" == *state,url* ]]; then f=state.json; else f=checks.json; fi; cat ' + dir + '/$f || exit 1;;\n"run view") cat ' + dir + '/run.log || exit 1;;\n*) echo https://github.com/o/r/pull/9;;\nesac\n');
+  const gh = put(dir, 'gh', '#!/bin/bash\necho "$@" >> ' + log + '\nn=$(cat ' + dir + '/fail 2>/dev/null || echo 0); if [ "$n" -gt 0 ]; then echo $((n-1)) > ' + dir + '/fail; echo boom >&2; exit 1; fi\ncase "$1 $2" in\n"pr view") if [[ "$*" == *state,url* ]]; then f=state.json; else f=checks.json; fi; cat ' + dir + '/$f || exit 1;;\n"run view") cat ' + dir + '/run.log || exit 1;;\n*) echo https://github.com/o/r/pull/9;;\nesac\n');
   chmodSync(gh, 0o755);
   const old = process.env.DAYLIGHT_GH; process.env.DAYLIGHT_GH = gh;
   const set = (file: string, content: string) => { put(dir, file, content); };
@@ -24,6 +24,8 @@ async function withGh<T>(fn: (g: { dir: string; set: (file: string, content: str
   } finally { if (old === undefined) delete process.env.DAYLIGHT_GH; else process.env.DAYLIGHT_GH = old; }
 }
 const ci = (o: object = {}) => ({ ci: { max_rounds: 2, timeout_s: 60, appear_s: 0, poll_s: 0, ...o } });
+const G = 'git -c user.name=t -c user.email=t@t';
+const repo = () => { const d = tmp(); put(d, 'a.txt', 'a'); sh(d, 'git init -q -b main && git add -A && ' + G + ' commit -qm A'); return { d, head: sh(d, 'git rev-parse HEAD').stdout.trim() }; };
 const workflow = (on: string) => { const d = tmp(); put(d, '.github/workflows/ci.yml', on + '\njobs: {}\n'); return d; };
 
 test('summarize', () => {
@@ -54,10 +56,42 @@ test('hasPrWorkflow: only workflows triggered by a push or a pull request count'
   assert.equal(hasPrWorkflow(workflow('on: [unclosed')), true, 'an unreadable workflow cannot prove there is no CI');
 });
 
-test('waitForChecks: no checks is skipped without a workflow and missing with one', () => withGh(async (g) => {
-  g.checks('h', []);
-  assert.equal((await waitForChecks(tmp(), 'b', 'h', ci())).state, 'skipped');
-  assert.equal((await waitForChecks(workflow('on: pull_request'), 'b', 'h', ci())).state, 'missing');
+test('hasPrWorkflow with a commit: a workflow in the commit or in the working tree counts', () => {
+  const { d, head } = repo();
+  assert.equal(hasPrWorkflow(d, head), false);
+  put(d, '.github/workflows/ci.yml', 'on: push\n');
+  assert.equal(hasPrWorkflow(d, head), true, 'working tree only');
+  sh(d, 'git add -A && ' + G + ' commit -qm ci');
+  const withCi = sh(d, 'git rev-parse HEAD').stdout.trim();
+  sh(d, 'git checkout -q ' + head);
+  assert.equal(hasPrWorkflow(d), false);
+  assert.equal(hasPrWorkflow(d, withCi), true, 'commit only');
+  assert.equal(hasPrWorkflow(d, 'f'.repeat(40)), true, 'an unreadable commit cannot prove there is no CI');
+});
+
+test('waitForChecks: no checks is skipped without a workflow and missing with one, also one only in the head commit', () => withGh(async (g) => {
+  const { d, head } = repo();
+  g.checks(head, []);
+  assert.equal((await waitForChecks(d, 'b', head, ci())).state, 'skipped');
+  put(d, '.github/workflows/ci.yml', 'on: pull_request\n');
+  assert.equal((await waitForChecks(d, 'b', head, ci())).state, 'missing');
+  sh(d, 'git add -A && ' + G + ' commit -qm ci');
+  const withCi = sh(d, 'git rev-parse HEAD').stdout.trim();
+  sh(d, 'git checkout -q ' + head);
+  g.checks(withCi, []);
+  assert.equal((await waitForChecks(d, 'b', withCi, ci())).state, 'missing');
+}));
+
+test('waitForChecks: a failed read is retried, and three consecutive failures are an error', () => withGh(async (g) => {
+  g.checks('h', [run('a', 'SUCCESS')]);
+  g.set('fail', '1');
+  assert.equal((await waitForChecks(g.dir, 'b', 'h', ci())).state, 'green');
+  g.set('fail', '2');
+  assert.equal((await waitForChecks(g.dir, 'b', 'h', ci())).state, 'green');
+  g.set('fail', '3');
+  const before = g.args().split('\n').length;
+  assert.equal((await waitForChecks(g.dir, 'b', 'h', ci())).state, 'error');
+  assert.equal(g.args().split('\n').length - before, 3);
 }));
 
 test('waitForChecks: a check still running at the deadline is a timeout; finished and unreadable results return at once', () => withGh(async (g) => {
@@ -84,7 +118,6 @@ test('failureLog: the trimmed failed log of each Actions run, name and URL for a
 function approved() {
   const d = tmp();
   put(d, 'daylight.yaml', MIN_YAML + 'wiki:\n  enabled: false\n'); put(d, '.gitignore', '.daylight/\n'); put(d, 'a.txt', 'a');
-  const G = 'git -c user.name=t -c user.email=t@t';
   sh(d, 'git init -q -b main && git add -A && ' + G + ' commit -qm A && git checkout -qb daylight/run-x');
   put(d, 'b.txt', 'b'); sh(d, 'git add -A && ' + G + ' commit -qm B');
   const head = sh(d, 'git rev-parse HEAD').stdout.trim();
@@ -97,8 +130,12 @@ test('remote mergePr refuses a head whose checks are not green', () => withGh(as
   const { d, head } = approved();
   for (const [rollup, state] of [[[run('a', 'FAILURE')], 'red'], [[run('a', null)], 'pending']] as const) {
     g.checks(head, [...rollup]);
-    assert.equal((await merge(d)).error, 'merge refused: checks are ' + state + ' for ' + head.slice(0, 7));
+    assert.match((await merge(d)).error, new RegExp('^merge refused: checks are ' + state + ' for ' + head.slice(0, 7) + ': '));
   }
+  g.checks(head, [run('unit', 'FAILURE')]);
+  assert.match((await merge(d)).error, /: failed: unit$/);
+  g.set('checks.json', 'not json');
+  assert.match((await merge(d)).error, /checks are error .*gh did not print JSON/);
   put(d, '.github/workflows/ci.yml', 'on: pull_request\n'); g.checks(head, []);
   assert.match((await merge(d)).error, /checks are none/);
   assert.doesNotMatch(g.args(), /pr merge/);
@@ -112,6 +149,20 @@ test('remote mergePr merges on green checks, and on no checks when the repo has 
     assert.equal(r.error, undefined, r.error);
   }
   assert.equal(g.args().match(/pr merge/g)?.length, 2);
+  assert.equal(g.args().split('\n').filter((l) => l.startsWith('pr merge ') && l.includes('--match-head-commit ' + head)).length, 2, 'the merge is pinned to the checked commit');
+}));
+
+test('remote mergePr from the base branch refuses when only the PR head has a workflow and no checks ran', () => withGh(async (g) => {
+  const { d } = approved();
+  put(d, '.github/workflows/ci.yml', 'on: pull_request\n');
+  sh(d, 'git add -A && ' + G + ' commit -qm ci');
+  const head = sh(d, 'git rev-parse HEAD').stdout.trim();
+  assert.equal(cli(['gate', 'decide', 'pr', '--decision', 'approve', '--source', 'human', '--head', head], { cwd: d, env: { DAYLIGHT_RUN: 'x' } }).code, 0);
+  sh(d, 'git checkout -q main');
+  assert.equal(existsSync(join(d, '.github')), false);
+  g.checks(head, []);
+  assert.match((await merge(d)).error ?? '', /merge refused: checks are none/);
+  assert.doesNotMatch(g.args(), /pr merge/);
 }));
 
 test('remote createPr updates a PR that is already open instead of creating a second one', () => withGh((g) => {

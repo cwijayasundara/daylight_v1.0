@@ -92,9 +92,9 @@ export async function mergePr(cwd: string, cfg: any, o: { branch: string; tier: 
     if (m.status !== 0) { git(cwd, ['merge', '--abort']); return { error: 'merge failed: ' + (m.stderr || m.stdout).trim() }; }
     if (git(cwd, ['merge-base', '--is-ancestor', head, base]).status !== 0) return { error: 'merge failed: ' + head.slice(0, 7) + ' is not on ' + base + ' after the merge' };
   } else {
-    const { state } = readChecks(cwd, o.branch, head);
-    if (state !== 'green' && !(state === 'none' && !hasPrWorkflow(cwd))) return { error: 'merge refused: checks are ' + state + ' for ' + head.slice(0, 7) };
-    const r = spawnSync(process.env.DAYLIGHT_GH || 'gh', ['pr', 'merge', o.branch, '--squash', '--delete-branch'], { cwd, encoding: 'utf8' });
+    const { state, detail } = readChecks(cwd, o.branch, head);
+    if (state !== 'green' && !(state === 'none' && !hasPrWorkflow(cwd, head))) return { error: 'merge refused: checks are ' + state + ' for ' + head.slice(0, 7) + ': ' + detail };
+    const r = spawnSync(process.env.DAYLIGHT_GH || 'gh', ['pr', 'merge', o.branch, '--squash', '--delete-branch', '--match-head-commit', head], { cwd, encoding: 'utf8' });
     if (r.status !== 0) return { error: 'gh pr merge failed: ' + r.stderr };
   }
   if (!o.local && o.base) {

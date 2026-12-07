@@ -3,11 +3,13 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
+import { git } from './worktree.ts';
 
 export interface Check { name: string; url: string }
 type Rollup = 'green' | 'red' | 'pending' | 'none';
 const PASSED = ['SUCCESS', 'NEUTRAL', 'SKIPPED'], TRIGGERS = ['push', 'pull_request', 'pull_request_target'];
-const LOG_LINES = 150, LOG_CHARS = 8000;
+const LOG_LINES = 150, LOG_CHARS = 8000, MAX_READ_FAILURES = 3;
+const WORKFLOWS = '.github/workflows', YAML_FILE = /\.ya?ml$/;
 
 export const gh = (cwd: string, args: string[]) => spawnSync(process.env.DAYLIGHT_GH || 'gh', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
@@ -34,29 +36,42 @@ export function readChecks(cwd: string, branch: string, head: string): { state: 
 }
 
 /** A workflow that cannot be parsed counts: it cannot prove the repository has no CI. */
-export function hasPrWorkflow(cwd: string): boolean {
-  const dir = join(cwd, '.github/workflows');
-  if (!existsSync(dir)) return false;
-  return readdirSync(dir).filter((n) => /\.ya?ml$/.test(n)).some((n) => {
-    try {
-      const on = parse(readFileSync(join(dir, n), 'utf8'))?.on;
-      const events = typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {});
-      return events.some((e) => TRIGGERS.includes(e));
-    } catch { return true; }
-  });
+function runsOnPr(text: () => string): boolean {
+  try {
+    const on = parse(text())?.on;
+    const events = typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {});
+    return events.some((e) => TRIGGERS.includes(e));
+  } catch { return true; }
+}
+
+function inWorkingTree(cwd: string): boolean {
+  const dir = join(cwd, WORKFLOWS);
+  return existsSync(dir) && readdirSync(dir).filter((n) => YAML_FILE.test(n)).some((n) => runsOnPr(() => readFileSync(join(dir, n), 'utf8')));
+}
+
+function inCommit(cwd: string, ref: string): boolean {
+  const ls = git(cwd, ['ls-tree', '-z', '--name-only', ref, '--', WORKFLOWS + '/']);
+  if (ls.status !== 0) return true; // same rule: an unreadable commit proves nothing
+  return ls.stdout.split('\0').filter((p) => YAML_FILE.test(p)).some((p) => runsOnPr(() => git(cwd, ['show', ref + ':./' + p]).stdout));
+}
+
+/** True when the working tree, or the commit `ref`, has a workflow that runs on a push or a pull request. */
+export function hasPrWorkflow(cwd: string, ref?: string): boolean {
+  return inWorkingTree(cwd) || (ref !== undefined && inCommit(cwd, ref));
 }
 
 export async function waitForChecks(cwd: string, branch: string, head: string, cfg: any): Promise<{ state: 'green' | 'red' | 'skipped' | 'missing' | 'timeout' | 'error'; failed: Check[]; detail: string }> {
   const { timeout_s, appear_s, poll_s } = cfg.ci, start = Date.now();
-  for (;;) {
+  for (let failures = 0; ;) {
     const r = readChecks(cwd, branch, head), waited = (Date.now() - start) / 1000;
-    if (r.state === 'green' || r.state === 'red' || r.state === 'error') return { ...r, state: r.state };
+    failures = r.state === 'error' ? failures + 1 : 0;
+    if (r.state === 'green' || r.state === 'red' || (r.state === 'error' && failures >= MAX_READ_FAILURES)) return { ...r, state: r.state };
     if (r.state === 'none' && waited >= appear_s) {
-      return hasPrWorkflow(cwd)
+      return hasPrWorkflow(cwd, head)
         ? { state: 'missing', failed: [], detail: 'a workflow runs on pushes or pull requests, but no checks appeared within ' + appear_s + 's' }
         : { state: 'skipped', failed: [], detail: 'no checks and no workflow that runs on pushes or pull requests' };
     }
-    if (waited >= timeout_s) return { state: 'timeout', failed: r.failed, detail: 'checks not finished after ' + timeout_s + 's: ' + r.detail };
+    if (r.state !== 'error' && waited >= timeout_s) return { state: 'timeout', failed: r.failed, detail: 'checks not finished after ' + timeout_s + 's: ' + r.detail };
     await new Promise((done) => setTimeout(done, poll_s * 1000));
   }
 }
