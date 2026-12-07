@@ -23,4 +23,5 @@ test('generator TDD guide is conditional and tags with the id the task prompt na
   assert.match(gen, /\[FIX-xxxxxxxx\]/);
   assert.match(gen, /id the task prompt names/);
   assert.match(gen, /no red step/i);
+  assert.doesNotMatch(gen, /strict TDD/, 'the description and first line do not promise TDD for every task');
 });
