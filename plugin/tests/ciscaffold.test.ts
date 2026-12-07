@@ -99,6 +99,45 @@ test('init writes no workflow that would check nothing', async () => {
   assert.ok(r.created.some((c) => /ci workflow skipped/.test(c)), r.created.join('; '));
 });
 
+/** A repo with the given files, initialised with --github: the skip lines and whether a workflow was written. */
+async function scaffold(files: Record<string, string>, o: Parameters<typeof initRepo>[2] = {}) {
+  const d = repo();
+  for (const [name, text] of Object.entries(files)) put(d, name, text);
+  const r = await init(d, { ...o, github: true });
+  return { wrote: existsSync(join(d, WF)), skipped: r.created.filter((c) => c.startsWith('ci workflow skipped: ')).join('; ') };
+}
+const yaml = (tests: string) => MIN_YAML + 'sensors:\n  commands: { tests: "' + tests + '" }\n';
+const PY = { 'app.py': 'x = 1\n' };
+
+test('init writes no workflow for python projects that are not managed by uv', async () => {
+  for (const [files, why] of [
+    [{ ...PY, 'requirements.txt': 'pytest\n' }, /uv run/],
+    [{ ...PY, 'poetry.lock': '', 'pyproject.toml': '[project]\nname = "a"\n' }, /uv run/],
+    [{ ...PY, 'daylight.yaml': yaml('poetry run pytest') }, /uv run/],
+    [{ ...PY, 'daylight.yaml': yaml('uv run pytest'), 'requirements.txt': 'pytest\n' }, /requirements\.txt/],
+    [{ ...PY, 'daylight.yaml': yaml('uv run pytest'), 'poetry.lock': '' }, /poetry\.lock/],
+  ] as const) {
+    const r = await scaffold(files);
+    assert.equal(r.wrote, false, JSON.stringify(files));
+    assert.match(r.skipped, why);
+  }
+});
+test('init keeps the uv workflow for uv repos, also next to a requirements.txt export', async () => {
+  const r = await scaffold({ ...PY, 'uv.lock': '', 'pyproject.toml': '[project]\nname = "a"\n', 'requirements.txt': 'pytest\n' });
+  assert.deepEqual(r, { wrote: true, skipped: '' });
+});
+test('init writes no Node workflow for a stack it does not know', async () => {
+  for (const [files, o] of [[{ 'main.go': 'package main\n' }, {}], [{}, { stack: 'go' }]] as const) {
+    const r = await scaffold(files, o);
+    assert.equal(r.wrote, false, JSON.stringify([files, o]));
+    assert.match(r.skipped, /unknown stack go/);
+  }
+});
+test('init treats a JavaScript repo as a Node project', async () => {
+  const r = await scaffold({ 'index.js': '', 'daylight.yaml': yaml('npm test') });
+  assert.deepEqual(r, { wrote: true, skipped: '' });
+});
+
 const SCOPES = (list: string) => 'echo "github.com"; echo "  - Token scopes: ' + list + '"';
 function doctor(body: string, json = true) {
   const gh = stubGh(body);

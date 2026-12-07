@@ -23,6 +23,7 @@ const CI_SETUP: Record<Stack, object[]> = {
 };
 const CI_COMMANDS = ['tests', 'typecheck', 'lint'];
 const CI_FILE = '.github/workflows/daylight-ci.yml';
+const DETECTED: Record<string, Stack> = { TypeScript: 'ts', JavaScript: 'ts', Python: 'python', Rust: 'rust' };
 
 export function ciWorkflow(stack: Stack, commands: Record<string, string>): string {
   const checks = CI_COMMANDS.filter((n) => commands[n]).map((n) => ({ name: n, run: commands[n] }));
@@ -30,15 +31,28 @@ export function ciWorkflow(stack: Stack, commands: Record<string, string>): stri
   return stringify({ name: 'daylight-ci', on: { pull_request: {} }, jobs: { checks: { 'runs-on': 'ubuntu-latest', steps } } });
 }
 
+/** Why a generated workflow could never pass. Agents may not edit workflows, so such a file must not be written. */
+function ciBlocker(cwd: string, language: string, commands: Record<string, string>): string | undefined {
+  if (!Object.hasOwn(CI_SETUP, language)) return 'unknown stack ' + language;
+  const configured = CI_COMMANDS.filter((n) => commands[n]);
+  if (!configured.length) return 'daylight.yaml has no tests, typecheck or lint command';
+  if (language !== 'python') return;
+  const other = configured.find((n) => !commands[n].startsWith('uv run '));
+  if (other) return 'the ' + other + ' command does not start with "uv run", and the python setup only supports uv';
+  const manifest = ['requirements.txt', 'poetry.lock'].find((f) => existsSync(join(cwd, f)));
+  if (manifest && !existsSync(join(cwd, 'uv.lock'))) return manifest + ' without uv.lock, and the python setup only supports uv';
+}
+
 /** A line for the init report, or nothing when no workflow is wanted. An existing workflow is never touched. */
-function scaffoldCi(cwd: string, stack: Stack, github?: boolean): string | undefined {
+function scaffoldCi(cwd: string, language: string, github?: boolean): string | undefined {
   if (!github && !git(cwd, ['remote', 'get-url', 'origin']).stdout.includes('github.com')) return;
   const dir = join(cwd, dirname(CI_FILE));
   if (existsSync(dir) && readdirSync(dir).some((n) => /\.ya?ml$/.test(n))) return;
   const commands = resolveConfig(cwd).sensors.commands;
-  if (!CI_COMMANDS.some((n) => commands[n])) return 'ci workflow skipped: daylight.yaml has no tests, typecheck or lint command';
+  const blocker = ciBlocker(cwd, language, commands);
+  if (blocker) return 'ci workflow skipped: ' + blocker;
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(cwd, CI_FILE), ciWorkflow(stack, commands));
+  writeFileSync(join(cwd, CI_FILE), ciWorkflow(language as Stack, commands));
   return CI_FILE;
 }
 
@@ -54,8 +68,9 @@ export async function initRepo(cwd: string, cfg: any, o: { stack?: string; gates
 
   const det = detectLanguage(cwd);
   const stack = (o.stack ?? (det.primary === 'Python' ? 'python' : det.primary === 'Rust' ? 'rust' : 'ts')).toLowerCase();
-  const known = (Object.hasOwn(STACK_CFG, stack) ? stack : 'ts') as Stack;
-  const s = STACK_CFG[known];
+  const s = Object.hasOwn(STACK_CFG, stack) ? STACK_CFG[stack] : STACK_CFG.ts;
+  // unlike the scaffold defaults above, CI never assumes Node for a language it does not know
+  const language = o.stack || !det.primary ? stack : (DETECTED[det.primary] ?? det.primary.toLowerCase());
   const zero = o.gates === '0';
   if (det.primary && !existsSync(join(cwd, 'daylight.yaml'))) {
     const r = await ingest(cwd, cfg, {});
@@ -80,7 +95,7 @@ export async function initRepo(cwd: string, cfg: any, o: { stack?: string; gates
     if (gh.status === 0) created.push('github repo (' + basename(cwd) + ', private, remote=origin)');
     else created.push('github repo skipped: ' + (gh.stderr || gh.stdout).trim().slice(0, 120));
   }
-  const ci = scaffoldCi(cwd, known, o.github);
+  const ci = scaffoldCi(cwd, language, o.github);
   if (ci) created.push(ci);
   return { ok: true, stack, gates: zero ? 0 : 2, created, next: 'Commit baseline (git add -A && git commit -m "initial baseline"), then run /daylight:run prd.md' + (zero ? ' --agents' : '') };
 }
