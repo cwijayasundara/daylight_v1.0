@@ -1,6 +1,6 @@
 // Reuses: every Daylight module (this is only the sequencing, G16), claude -p for authoring/approvals, git, docker via deploy.ts.
 import { spawnSync, spawn } from 'node:child_process';
-import { addressedKeys, markAddressed, closedFindings } from './reviewledger.ts';
+import { addressedKeys, markAddressed, closedFindings, archiveReviews } from './reviewledger.ts';
 import { parseFindings, classify as classifyFindings } from './review.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, readdirSync, unlinkSync } from 'node:fs';
@@ -72,7 +72,7 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
   const input = createHash('sha256').update(readFileSync(arg, 'utf8') + '\n' + o.base).digest('hex');
   let rs: any = { run, base: o.base, input, prd: arg, phases: {}, tasks: {} };
   if (o.resume && oldRs?.run !== run) return { ok: false, stage: 'start', msg: 'no run "' + run + '" to resume' + (oldRs?.run ? ' (the recorded run is "' + oldRs.run + '"; run with DAYLIGHT_RUN=' + oldRs.run + ')' : '') + '; gate state left untouched' };
-  if (o.resume) { if (oldRs.input === input) rs = { ...oldRs, prd: oldRs.prd ?? arg }; else append(f, { kind: 'x_resume_invalid', phase: 'resume', reason: 'PRD or base changed; checkpoints discarded' }); }
+  if (o.resume) { if (oldRs.input === input) rs = { ...oldRs, prd: oldRs.prd ?? arg }; else { append(f, { kind: 'x_resume_invalid', phase: 'resume', reason: 'PRD or base changed; checkpoints discarded' }); const a = archiveReviews(cwd); if (a) append(f, { kind: 'x_reviews_archived', phase: 'resume', to: a }); } }
   if (o.resume && oldRs.ciRed) rs.ciRed = oldRs.ciRed; // red CI results count for the whole run: a resume never resets them
   const save = () => { mkdirSync(dirname(rsFile), { recursive: true }); writeFileSync(rsFile, JSON.stringify(rs, null, 2)); };
   const mark = (n: string) => { rs.phases[n] = true; save(); };
@@ -114,7 +114,10 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
   append(f, { kind: 'x_ingest', phase: 'ingest', out: ing.out });
   const branchExists = git(cwd, ['rev-parse', '--verify', '-q', branch]).status === 0;
   if (branchExists && !o.resume) return stop('start', 'branch ' + branch + ' already exists for this run id; use --resume to continue it, or set a new DAYLIGHT_RUN');
-  if (!o.resume) resetGates(cwd); // bug 6: gate counters and approvals belong to one run (reset only once the run is known to be new)
+  if (!o.resume) { // bug 6: gate counters, approvals and review state belong to one run (reset only once the run is known to be new)
+    resetGates(cwd);
+    const a = archiveReviews(cwd); if (a) append(f, { kind: 'x_reviews_archived', phase: 'start', to: a });
+  }
   git(cwd, branchExists ? ['checkout', '-q', branch] : ['checkout', '-q', '-b', branch]); // everything below is committed on the run branch, so the base stays identical to its remote
   const proposed = join(cwd, '.daylight/ingest/daylight.proposed.yaml');
   if (!rs.phases.design && existsSync(proposed) && existsSync(join(cwd, 'daylight.yaml'))) { // accepted once, before design: a mid-run config commit would move a human-approved head and change what tasks were graded against

@@ -55,3 +55,13 @@ export function closedFindings(cwd: string, fixId: string, findings: any[], newB
   });
 }
 export const addressedKeys = (cwd: string) => readLedger(cwd).addressed;
+/** Review state belongs to one run: fix ids restart at fix1 in a new run, so an old ledger would skip its re-reviews and close its findings.
+ *  Moves .daylight/reviews aside (kept for reading, never consulted again). */
+export function archiveReviews(cwd: string): string | undefined {
+  const dir = join(cwd, '.daylight/reviews');
+  if (!existsSync(dir)) return undefined;
+  const to = join(cwd, '.daylight/archive', 'reviews-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid);
+  mkdirSync(join(cwd, '.daylight/archive'), { recursive: true });
+  renameSync(dir, to);
+  return to;
+}
