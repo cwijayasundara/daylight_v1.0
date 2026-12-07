@@ -31,6 +31,7 @@ export async function ingest(cwd: string, cfg: any, o: { auto?: boolean; accept?
   if (o.auto && existsSync(join(idir, 'conventions.md'))) return { code: 0, out: 'already ingested: skipping ingest' };
   if (!SUPPORTED.has(primary)) return { code: 1, out: 'unsupported language: ' + primary + ' is primary (' + JSON.stringify(counts) + '); Daylight supports TypeScript, Python (3.14), and Rust. No sensor config proposed.' };
   const commands: Record<string, string> = {}; const required: string[] = []; let complexity = NaN;
+  const autofix: { glob: string; cmd: string }[] = [], fixer = (ext: string, cmd: string) => autofix.push({ glob: '**/*.' + ext, cmd: cmd + ' {files}' });
   const rows: string[] = ['# Conventions report (ingest)', ''];
   const mods = modulesOf(cwd);
   if (primary === 'Python') {
@@ -47,6 +48,7 @@ export async function ingest(cwd: string, cfg: any, o: { auto?: boolean; accept?
     rows.push('- Package manager: ' + pm + ' (evidence: ' + (pp ?? req ?? 'pyproject.toml') + ')', '');
     commands.tests = pm === 'uv' ? 'uv run pytest -v' : 'pytest -v'; required.push('tests');
     if (hasRuff) { commands.lint = pm === 'uv' ? 'uv run ruff check .' : 'ruff check .'; required.push('lint'); }
+    if (hasRuff) for (const c of ['check --fix', 'format']) fixer('py', (pm === 'uv' ? 'uv run ' : '') + 'ruff ' + c);
     if (hasMypy || hasPyright) { commands.typecheck = (pm === 'uv' ? 'uv run ' : '') + (hasMypy ? 'mypy .' : 'pyright'); required.push('typecheck'); }
   } else if (primary === 'Rust') {
     const cargo = exists(cwd, 'Cargo.toml'), lock = exists(cwd, 'Cargo.lock');
@@ -58,6 +60,8 @@ export async function ingest(cwd: string, cfg: any, o: { auto?: boolean; accept?
     commands.tests = 'cargo test'; required.push('tests');
     commands.typecheck = 'cargo check'; required.push('typecheck');
     commands.lint = 'cargo clippy -- -D warnings'; required.push('lint');
+    const edition = (cargo ? readFileSync(join(cwd, cargo), 'utf8').match(/^\s*edition\s*=\s*["'](\d{4})["']/m)?.[1] : undefined) ?? '2021';
+    fixer('rs', 'rustfmt --edition ' + edition);
   } else {
     const pj = existsSync(join(cwd, 'package.json')) ? JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')) : {};
     const deps = { ...pj.dependencies, ...pj.devDependencies }, scripts = pj.scripts ?? {};
@@ -88,10 +92,12 @@ export async function ingest(cwd: string, cfg: any, o: { auto?: boolean; accept?
     if (scripts.test) { commands.tests = 'npm test'; required.push('tests'); }
     if (tsconfig) { commands.typecheck = 'npx tsc --noEmit'; required.push('typecheck'); }
     if (eslint) { commands.lint = scripts.lint ? 'npm run lint' : 'npx eslint .'; required.push('lint'); }
+    const prettier = deps.prettier || pj.prettier || exists(cwd, '.prettierrc', '.prettierrc.json', '.prettierrc.yaml', '.prettierrc.yml', '.prettierrc.toml', '.prettierrc.js', '.prettierrc.cjs', '.prettierrc.mjs', 'prettier.config.js', 'prettier.config.cjs', 'prettier.config.mjs', 'prettier.config.ts');
+    for (const [on, cmd] of [[eslint, 'npx eslint --fix'], [prettier, 'npx prettier --write']] as const) if (on) for (const ext of ['ts', 'tsx', 'js', 'jsx']) fixer(ext, cmd);
   }
   mkdirSync(idir, { recursive: true }); writeFileSync(join(idir, 'conventions.md'), rows.join('\n'));
   required.push('secrets');
-  const proposed = { gates: { design: { approver: 'human' }, pr: { approver: 'agent' } }, deploy: { target: 'local' }, sensors: { required, ...(Number.isFinite(complexity) ? { complexity_max: complexity } : {}), commands } };
+  const proposed = { gates: { design: { approver: 'human' }, pr: { approver: 'agent' } }, deploy: { target: 'local' }, sensors: { required, ...(Number.isFinite(complexity) ? { complexity_max: complexity } : {}), commands, ...(autofix.length ? { autofix } : {}) } };
   writeFileSync(join(idir, 'daylight.proposed.yaml'), stringify(proposed));
   const d = spawnSync('diff', ['-u', existsSync(join(cwd, 'daylight.yaml')) ? join(cwd, 'daylight.yaml') : '/dev/null', join(idir, 'daylight.proposed.yaml')], { encoding: 'utf8' });
   writeFileSync(join(idir, 'daylight.yaml.diff'), d.stdout);

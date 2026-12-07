@@ -327,6 +327,26 @@
             "type": "string"
           }
         },
+        "autofix": {
+          "type": "array",
+          "description": "Fixers run on the changed files a task may edit, before the sensors. {files} in cmd is replaced by the changed files that match glob; writes to any other file are reverted.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "glob",
+              "cmd"
+            ],
+            "properties": {
+              "glob": {
+                "type": "string"
+              },
+              "cmd": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "layers": {
           "type": "array",
           "items": {

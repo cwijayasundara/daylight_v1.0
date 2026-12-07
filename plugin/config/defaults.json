@@ -53,6 +53,7 @@
       "secrets"
     ],
     "commands": {},
+    "autofix": [],
     "layers": [],
     "advisories": []
   },

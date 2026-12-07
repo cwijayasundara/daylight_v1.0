@@ -16,6 +16,7 @@ import { tddInstruction, generatorContract, evaluatorPrompt } from './context.ts
 import { propertyWeakened } from './guard.ts';
 import { docsInstruction } from './docs.ts';
 import { agentArgs, agentFailure } from './agent.ts';
+import { autofixTargets, changedFiles, runAutofix } from './autofix.ts';
 
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..');
 export interface Sensor { ok: boolean; messages: string }
@@ -64,8 +65,12 @@ export async function runTask(cwd: string, t: Task, cfg: any, opts: Opts = {}): 
     const g = await claude(agentArgs('generator', prompt, cfg, { agent: 'daylight:generator', model: cfg.models.generator, effort }), wt.path, { DAYLIGHT_ROLE: 'generator', DAYLIGHT_RUN: process.env.DAYLIGHT_RUN ?? '', DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_ATTEMPT: String(n) });
     const gr = parseResult(g.stdout);
     append(file, { kind: 'x_usage', phase, task: t.id, role: 'generator', model: cfg.models.generator, ...usageFields(gr.usage, gr.cost) });
-    git(wt.path, ['add', '-A']); git(wt.path, ['commit', '-q', '-m', 'daylight: ' + t.id + ' attempt ' + n]);
     const gf = agentFailure(g); // any other generator error still leaves partial work to grade
+    if (gf?.kind !== 'budget' && cfg.sensors.autofix?.length) { // fix what a tool can fix before the sensors see it, so no attempt is spent on it
+      const targets = autofixTargets(changedFiles(wt.path, wt.base), { editable, protectedGlobs: cfg.guard?.protected_paths ?? [], propertyGlobs: cfg.guard?.property_globs ?? [], attempt: n });
+      runAutofix(wt.path, targets, cfg.sensors.autofix, cfg, { file, phase, task: t.id, attempt: n });
+    }
+    git(wt.path, ['add', '-A']); git(wt.path, ['commit', '-q', '-m', 'daylight: ' + t.id + ' attempt ' + n]);
     if (gf?.kind === 'budget') { fail = { cls: 'harness', reason: 'generator ' + gf.detail }; break; }
     diff = git(wt.path, ['diff', wt.base, 'HEAD']).stdout.slice(0, 20000);
     const computational: string[] = [];

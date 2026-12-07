@@ -44,7 +44,7 @@ export function failingTags(out: string, tag: RegExp): string[] {
   const g = new RegExp(tag.source, tag.flags.includes('g') ? tag.flags : tag.flags + 'g');
   return [...new Set(parseTap(out).filter((r) => !r.pass).flatMap((r) => r.name.match(g) ?? []).map((t) => t.replace(/^FIX_/, 'FIX-')))];
 }
-const q = (f: string) => "'" + f.replace(/'/g, "'\\''") + "'";
+export const quote = (f: string) => "'" + f.replace(/'/g, "'\\''") + "'";
 /** o.filesCmd runs only the changed test files ({files}, each single-quoted) instead of the whole suite, so suite-wide gates (coverage) cannot fake red. o.tag is what makes a test file count as tagged. */
 export function redAtBase(cwd: string, base: string, branch: string, testCmd: string, o: { filesCmd?: string; tag?: RegExp } = {}): { ok: boolean; kind: 'red' | 'already' | 'fail'; msg: string; tags?: string[] } {
   const tag = o.tag ?? /AC-\d+/;
@@ -59,7 +59,7 @@ export function redAtBase(cwd: string, base: string, branch: string, testCmd: st
     git(tmp, ['checkout', branch, '--', ...files]);
     if (existsSync(join(cwd, 'node_modules')) && !existsSync(join(tmp, 'node_modules'))) symlinkSync(join(cwd, 'node_modules'), join(tmp, 'node_modules'));
     const limit = limitFor(cwd), { NODE_TEST_CONTEXT: _c, ...env } = process.env;
-    const cmd = o.filesCmd ? o.filesCmd.split('{files}').join(files.map(q).join(' ')) : testCmd;
+    const cmd = o.filesCmd ? o.filesCmd.split('{files}').join(files.map(quote).join(' ')) : testCmd;
     const t0 = Date.now(), r = spawnSync('bash', ['-c', cmd], { cwd: tmp, encoding: 'utf8', timeout: limit * 1000, env });
     append(auditFile(cwd), { kind: 'x_cmd', phase: 'inner', label: 'red-at-base', seconds: (Date.now() - t0) / 1000, cached: false });
     if (r.error && (r.error as any).code === 'ETIMEDOUT') return { ok: false, kind: 'fail', msg: 'test command timed out after ' + limit + 's on the base tree' };
