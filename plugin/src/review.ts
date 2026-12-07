@@ -1,13 +1,14 @@
 // Reuses: /code-review and /security-review (run headless via claude -p) and the artefacts they print. Glue: capture + blocking rule (AC-60, extended 2026-11-28: important/high/critical findings block too).
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { append, auditFile } from './lib/events.ts';
 import { reviewed, recordReview } from './reviewledger.ts';
-import { agentArgs } from './agent.ts';
+import { agentArgs, agentFailure } from './agent.ts';
 import { resolveConfig } from './config.ts';
 
-/** Runs a review at most once per intent (the PR branch by default): a repeat returns the stored artefact unless force is set. */
+/** Runs a review at most once per intent (the PR branch by default): a repeat returns the stored artefact unless force is set.
+ *  A failed call (error, spent budget, empty result) returns status 1 and leaves no artefact: absent output must never read as "no findings". */
 export function capture(cwd: string, kind: 'code-review' | 'security-review', level = 'medium', target = '', o: { intent?: string; force?: boolean; range?: string } = {}) {
   const intent = o.intent || target || 'default';
   const prior = o.force ? undefined : reviewed(cwd, intent, kind);
@@ -23,11 +24,18 @@ export function capture(cwd: string, kind: 'code-review' | 'security-review', le
   try { const j = JSON.parse(r.stdout); text = String(j.result ?? ''); usage = j.usage ?? null; cost = j.total_cost_usd ?? null; } catch { /* raw */ }
   mkdirSync(join(cwd, '.daylight/reviews'), { recursive: true });
   const file = join(cwd, '.daylight/reviews', kind + (o.range ? '.' + intent : '') + '.txt');
-  writeFileSync(file, text);
-  if (r.status === 0 && text) recordReview(cwd, { kind, intent, file, level });
-  append(auditFile(cwd), { kind: 'x_review', phase: 'review', review: kind, file, bytes: text.length, usage, cost_usd: cost, ...(o.range ? { range: o.range, intent } : {}) });
+  const error = agentFailure({ code: r.status ?? 1, stdout: r.stdout ?? '' })?.detail ?? (text?.trim() ? undefined : 'empty result');
+  if (error) {
+    writeFileSync(file + '.failed', r.stdout ?? '');
+    rmSync(file, { force: true });
+    append(auditFile(cwd), { kind: 'x_review_failed', phase: 'review', review: kind, intent, file: file + '.failed', error });
+  } else {
+    writeFileSync(file, text);
+    recordReview(cwd, { kind, intent, file, level });
+    append(auditFile(cwd), { kind: 'x_review', phase: 'review', review: kind, file, bytes: text.length, usage, cost_usd: cost, ...(o.range ? { range: o.range, intent } : {}) });
+  }
   append(auditFile(cwd), { kind: 'x_usage', phase: 'review', model: kind, ...(usage == null && cost == null ? { usage: null, cost_usd: null, unmetered: true } : { usage, cost_usd: cost }) });
-  return { file, status: r.status ?? 1, skipped: false as const };
+  return { file, status: error ? 1 : 0, skipped: false as const, error };
 }
 /** Reviewers print findings as JSON arrays (optionally fenced); pull them out of the raw text. */
 export function parseFindings(text: string): any[] {

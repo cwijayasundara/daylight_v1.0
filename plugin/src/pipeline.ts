@@ -200,6 +200,12 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
 
   const remote = git(cwd, ['remote']).stdout.trim() !== '';
   const planFile = join(cwd, '.daylight/plan.json');
+  /** Runs both reviews concurrently. The returned message is set when either failed: the run then stops, because a missing review is not a clean one. */
+  const runReviews = async (extra: string[] = []): Promise<string | undefined> => {
+    const rr = await ph('review', () => Promise.all(['code-review', 'security-review'].map((k) => cmdAsync(['review', 'capture', '--kind', k, '--target', branch, ...extra]))));
+    const bad = rr.filter((r) => r.status !== 0);
+    return bad.length ? bad.map((r) => r.stderr.trim()).join('; ') : undefined;
+  };
   const checks = async (): Promise<(Result & { final?: boolean }) | null> => {
     const noteFail = (r: Result | null) => { if (r) append(f, { kind: 'x_check', phase: r.stage, stage: r.stage, ok: false, msg: r.msg.slice(0, 400) }); return r; };
     const gate = await ph('sensors', () => { const r = runFast(cwd, cfg, undefined, { docs, cacheRoot: cwd }); return { ok: r.ok, msg: r.results.flatMap((x) => x.messages).join('\n') }; });
@@ -207,34 +213,43 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
     const tr = await ph('trace', () => cmd(['trace', '--spec', join(dir, 'spec.md')])); if (tr.status !== 0) return noteFail({ ok: false, stage: 'trace', msg: tr.stdout });
     const sc = cmd(['scope', 'check', '--plan', planFile, '--base', o.base]); if (sc.status !== 0) return { ok: false, stage: 'scope', msg: sc.stderr };
     // the judge and both reviews read the same finished branch and do not depend on each other: run them concurrently
-    const [j] = await Promise.all([
+    const [j, reviewErr] = await Promise.all([
       ph('judge', () => cmdAsync(['judge', '--spec', join(dir, 'spec.md'), '--task', 'run', '--base', o.base])),
-      ph('review', () => Promise.all(['code-review', 'security-review'].map((k) => cmdAsync(['review', 'capture', '--kind', k, '--target', branch])))),
+      runReviews(),
     ]);
     if (j.status === BUDGET_EXIT) return { ...noteFail({ ok: false, stage: 'judge', msg: 'judge call stopped: ' + j.stderr.trim() })!, final: true }; // no re-judge, no fix task
+    if (reviewErr) return { ...noteFail({ ok: false, stage: 'review', msg: reviewErr })!, final: true }; // before the judge verdict: a failed review never becomes a fix task
     if (j.status !== 0) return noteFail({ ok: false, stage: 'judge', msg: j.stdout });
     return null;
   };
   const reviewText = () => ['code-review', 'security-review'].map((k) => { const f = join(cwd, '.daylight/reviews', k + '.txt'); return existsSync(f) ? '## ' + k + '\n' + readFileSync(f, 'utf8').slice(0, 6000) : ''; }).join('\n');
+  /** Reviews a passed fix's diff, then closes the findings it was fed. Saved in run state until it succeeds, so a resume runs it again. */
+  const reviewFix = async (): Promise<{ stage: string; msg: string } | null> => {
+    const { intent, range, fed } = rs.pendingReview;
+    const err = await runReviews(['--intent', intent, '--range', range]);
+    if (err) return { stage: 'review', msg: err };
+    if (fed) {
+      const fresh = ['code-review', 'security-review'].flatMap((k) => { const p = join(cwd, '.daylight/reviews', k + '.' + intent + '.txt'); return existsSync(p) ? parseFindings(readFileSync(p, 'utf8')) : []; });
+      const newBlocking = classifyFindings(fresh).blocking, closed = closedFindings(cwd, intent, fed, newBlocking);
+      markAddressed(cwd, closed, intent);
+      append(f, { kind: 'x_findings_addressed', phase: 'fix', task: intent, count: closed.length, fed: fed.length, new_blocking: newBlocking.length });
+    }
+    delete rs.pendingReview; save();
+    return null;
+  };
   /** ADR-019: a fix task is a normal task (generator + evaluator + sensors) with broad paths, kept out of plan.json with a unique id per session.
    *  Both reviews re-read the diff of every passed fix. kind 'findings': fed review findings, it must prove each with a FIX-tagged regression test
    *  that fails first, and a finding is marked addressed only on that evidence (closedFindings). kind 'checks' (sensors, trace, judge, prose feedback) has no red step. */
-  const fixTask = async (round: number, feedback: string, kind: 'findings' | 'checks', fed: any[] = []): Promise<boolean> => {
+  const fixTask = async (round: number, feedback: string, kind: 'findings' | 'checks', fed: any[] = []): Promise<{ stage: string; msg: string } | null> => {
     rs.fixCount = (rs.fixCount ?? 0) + 1; save();
     const pre = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
     const t = { id: 'fix' + rs.fixCount, title: 'Address ' + (kind === 'findings' ? 'review findings' : 'failed checks') + ' (round ' + round + ')', acs: [] as string[], paths: ['src/', 'tests/', 'scripts/', 'docs/', 'package.json', 'Dockerfile', 'docker-compose.yml', '.dockerignore', ...DOC_FILES], deps: [] as string[], size: 'medium' as const, tdd: kind === 'findings' ? undefined : false, fix: kind === 'findings', feedback };
     const s = await ph('fix', () => runInner(cwd, [t], cfg, { spec: join(dir, 'spec.md'), integrate: true, phase: 'fix', sensors: (wt) => sense(wt, docs) }));
-    if (s[t.id] !== 'passed') return false;
+    if (s[t.id] !== 'passed') return { stage: 'fix', msg: 'fix task not passed' };
     // every passed fix lands code: both reviews read its diff (new blocking findings reach Gate 2 through the per-fix review files)
     const range = pre + '..' + git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
-    await ph('review', () => Promise.all(['code-review', 'security-review'].map((k) => cmdAsync(['review', 'capture', '--kind', k, '--target', branch, '--intent', t.id, '--range', range]))));
-    if (kind === 'findings') {
-      const fresh = ['code-review', 'security-review'].flatMap((k) => { const p = join(cwd, '.daylight/reviews', k + '.' + t.id + '.txt'); return existsSync(p) ? parseFindings(readFileSync(p, 'utf8')) : []; });
-      const newBlocking = classifyFindings(fresh).blocking, closed = closedFindings(cwd, t.id, fed, newBlocking);
-      markAddressed(cwd, closed, t.id);
-      append(f, { kind: 'x_findings_addressed', phase: 'fix', task: t.id, count: closed.length, fed: fed.length, new_blocking: newBlocking.length });
-    }
-    return true;
+    rs.pendingReview = { intent: t.id, range, ...(kind === 'findings' ? { fed } : {}) }; save();
+    return reviewFix();
   };
   const gate2Evidence = (): Evidence => {
     const rd = (p: string) => (existsSync(join(cwd, p)) ? readFileSync(join(cwd, p), 'utf8') : undefined);
@@ -250,14 +265,19 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
   const resumedHead = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
   const humanDone = humanApprovedHead(cwd, resumedHead); // bug 3: a human approval of this exact head is final; do not re-run checks or the agent approver over it
   if (humanDone) { head = resumedHead; tier = classify(git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean), '', cfg).tier ?? 'low'; append(f, { kind: 'x_human_gate_kept', phase: 'gate2', head, tier }); }
+  if (!humanDone && rs.pendingReview) { // a fix re-review failed last time: it runs before anything judges the branch
+    const x = await reviewFix();
+    if (x) return stopHuman(x.stage, x.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']);
+  }
   const prGate = load(cwd).gates.pr, lastPr = (prGate.decisions ?? []).at(-1);
   if (!humanDone && prGate.status === 'rejected' && lastPr?.source === 'human' && lastPr.head === resumedHead) { // a person rejected this exact head: their words drive one fix round first
     append(f, { kind: 'x_human_fix', phase: 'fix', head: resumedHead, feedback: prGate.feedback ?? '' });
-    if (!(await fixTask(1, 'A human reviewer rejected the PR:\n' + (prGate.feedback ?? ''), 'checks'))) return stopHuman('fix', 'fix task for the human review not passed', 'escalation', ['.daylight/audit/' + run + '.jsonl']);
+    const x = await fixTask(1, 'A human reviewer rejected the PR:\n' + (prGate.feedback ?? ''), 'checks');
+    if (x) return stopHuman(x.stage, x.stage === 'fix' ? 'fix task for the human review not passed' : x.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']);
   }
   for (let round = 0; !humanDone && round <= rounds; round++) {
     const bad = await checks();
-    if (bad) { if (bad.stage === 'scope' || bad.final || round === rounds) return stopHuman(bad.stage, bad.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']); if (!(await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg, 'checks'))) return stopHuman('fix', 'fix task not passed', 'escalation', ['.daylight/audit/' + run + '.jsonl']); continue; }
+    if (bad) { if (bad.stage === 'scope' || bad.final || round === rounds) return stopHuman(bad.stage, bad.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']); const x = await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg, 'checks'); if (x) return stopHuman(x.stage, x.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']); continue; }
     const changed = git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean);
     tier = classify(changed, '', cfg).tier ?? 'low';
     append(f, { kind: 'x_tier', phase: 'pr', tier, changed: changed.length });
@@ -290,8 +310,9 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
     if (st === 'escalated') return stopHuman('gate2', 'Gate 2 escalated to a human after repeated rejections', 'pr', ['.daylight/pr-body.md', '.daylight/trace.json', '.daylight/reviews/']);
     if (st === 'approved') break;
     if (round === rounds) return stopHuman('gate2', 'Gate 2 still rejecting after ' + rounds + ' fix rounds: ' + d.feedback, 'pr', ['.daylight/pr-body.md', '.daylight/trace.json', '.daylight/reviews/']);
-    // findings are closed on evidence inside fixTask; a reject without blocking findings (the high-tier approver) still needs a fix, with no findings to close
-    if (!(await fixTask(round + 1, 'Gate 2 reviewer rejected:\n' + d.feedback + '\n' + reviewText(), g2.blocking.length ? 'findings' : 'checks', g2.blocking))) return stopHuman('fix', 'fix task not passed', 'escalation', ['.daylight/audit/' + run + '.jsonl']);
+    // findings are closed on evidence in reviewFix; a reject without blocking findings (the high-tier approver) still needs a fix, with no findings to close
+    const x = await fixTask(round + 1, 'Gate 2 reviewer rejected:\n' + d.feedback + '\n' + reviewText(), g2.blocking.length ? 'findings' : 'checks', g2.blocking);
+    if (x) return stopHuman(x.stage, x.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']);
   }
   const sat = cmd(['gate', 'satisfied', 'pr', '--tier', tier, '--head', head]);
   if (sat.status !== 0) return stopHuman('gate2', 'Gate 2 not satisfied (a human decision is needed): ' + sat.stdout, 'pr', ['.daylight/pr-body.md', '.daylight/trace.json', '.daylight/reviews/']);
