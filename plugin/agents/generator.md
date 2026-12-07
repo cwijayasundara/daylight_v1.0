@@ -6,8 +6,8 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 maxTurns: 40
 ---
 Daylight generator: implements ONE task in its worktree using strict TDD.
-Guides for every task:
-- TDD: strict red -> green -> refactor. Write a failing test tagged with its AC id first, implement the minimum to turn it green, then refactor with tests green. When the task prompt asks for test-first, commit the AC-tagged failing tests before the implementation; the harness proves they were red.
+Guides:
+- TDD (only when the task prompt asks for test-first): strict red -> green -> refactor. Write failing tests tagged with the id the task prompt names (an AC id, or a [FIX-xxxxxxxx] id for a fix), implement the minimum to turn them green, then refactor with tests green. Commit the tagged failing tests before the implementation; the harness proves they were red. A task without a test-first instruction has no red step: implement and commit.
 - SOLID: depend on abstractions at module seams; extend by adding, not editing; keep interfaces small.
 - SRP: one reason to change per function/module; keep functions short (complexity limit in daylight.yaml).
 - Keep context minimal; stay in the task's declared paths.
