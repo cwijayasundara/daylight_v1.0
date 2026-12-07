@@ -95,6 +95,22 @@ test('autofix: runTask applies it before the sensors, so a fixable lint marker p
   assert.equal(sh(d, 'git show daylight/t1:src/impl.ts').stdout, 'x \n', 'the fixed file is what gets committed');
 });
 
+test('autofix: a crash inside autofix escalates the task as a harness failure instead of crashing the run', () => {
+  const fix = tool('chmod 000 "$@"'); // git cannot read the file back, so the post-fix snapshot fails and runAutofix throws
+  const d = repo({ 'README.md': 'x', 'daylight.yaml': MIN_YAML + 'retries:\n  task: 2\nsensors:\n  required: [tests]\n  commands:\n    tests: "true"\n  autofix:\n    - { glob: "src/**", cmd: "' + fix + ' {files}" }\n' });
+  put(d, 'plan.json', JSON.stringify({ tasks: [{ id: 't1', title: 't', acs: ['AC-1'], paths: ['src/'], deps: [] }] }));
+  put(d, 'spec.md', '- **AC-1** returns 1.\n');
+  const claude = tool('mkdir -p src tests; echo "x" > src/impl.ts; echo "// AC-1 returns 1" > tests/a.test.ts; echo \'{"result":"done"}\'');
+  try {
+    const r = cli(['inner', 'run', '--plan', join(d, 'plan.json'), '--spec', join(d, 'spec.md')], { cwd: d, env: { DAYLIGHT_CLAUDE: claude, DAYLIGHT_RUN: 'r1', DAYLIGHT_AUDIT_ROOT: undefined } });
+    assert.equal(JSON.parse(r.out).t1, 'escalated', r.err + r.out);
+    const ev = events(d), esc = ev.find((e) => e.kind === 'x_escalation');
+    assert.equal(esc.failure_class, 'harness'); assert.match(esc.detail, /autofix/);
+    assert.equal(ev.filter((e) => e.kind === 'x_dispatch' && e.role === 'generator').length, 1, 'not retried: another attempt would crash the same way');
+    assert.match(sh(d, 'git log --format=%s daylight/t1').stdout, /t1 attempt 1/, 'the generator\'s work is committed');
+  } finally { sh(d, 'chmod -R u+rw .'); }
+});
+
 const proposed = (files: Record<string, string>) => {
   const d = repo(files); const r = cli(['ingest'], { cwd: d, env: { DAYLIGHT_RUN: 'r1' } });
   assert.equal(r.code, 0, r.err + r.out);

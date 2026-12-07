@@ -267,7 +267,7 @@ Design: [docs/superpowers/specs/2026-12-07-minions-items-1-5-design.md](docs/sup
 - **Protected workflows.** `config.ts` adds `.github/workflows/**` to `guard.protected_paths` after merging `daylight.yaml`. The guard hook and the task scope check apply it to the generator, and autofix skips it. Design, plan and review sessions are not covered by this guard.
 - **Scaffold** (`init.ts`, `doctor.ts`). `init` writes a CI workflow only where it can pass (see README); `doctor` reports a missing `workflow` token scope.
 
-Known limits: the property-weakening check does not run inside the session; a git failure inside autofix stops the task with an error; autofix has not been run with real fixers and the workflow has never run on GitHub.
+Known limits: the property-weakening check does not run inside the session; a git failure inside autofix after the generator exits escalates the task as a harness failure (`x_autofix_error`), after committing what git can still read; autofix has not been run with real fixers and the workflow has never run on GitHub.
 
 ## 10. Key decisions
 | ADR | Decision |

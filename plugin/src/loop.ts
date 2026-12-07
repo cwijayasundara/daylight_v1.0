@@ -69,12 +69,16 @@ export async function runTask(cwd: string, t: Task, cfg: any, opts: Opts = {}): 
     const gr = parseResult(g.stdout);
     append(file, { kind: 'x_usage', phase, task: t.id, role: 'generator', model: cfg.models.generator, ...usageFields(gr.usage, gr.cost) });
     const gf = agentFailure(g); // any other generator error still leaves partial work to grade
+    let autofixError: string | undefined;
     if (gf?.kind !== 'budget' && cfg.sensors.autofix?.length) { // fix what a tool can fix before the sensors see it, so no attempt is spent on it
-      const targets = autofixTargets(changedFiles(wt.path, wt.base), { editable, protectedGlobs: cfg.guard?.protected_paths ?? [], propertyGlobs: cfg.guard?.property_globs ?? [], attempt: n });
-      runAutofix(wt.path, targets, cfg.sensors.autofix, cfg, { file, phase, task: t.id, attempt: n });
+      try {
+        const targets = autofixTargets(changedFiles(wt.path, wt.base), { editable, protectedGlobs: cfg.guard?.protected_paths ?? [], propertyGlobs: cfg.guard?.property_globs ?? [], attempt: n });
+        runAutofix(wt.path, targets, cfg.sensors.autofix, cfg, { file, phase, task: t.id, attempt: n });
+      } catch (e) { autofixError = (e as Error).message; append(file, { kind: 'x_autofix_error', phase, task: t.id, attempt: n, error: autofixError }); }
     }
-    git(wt.path, ['add', '-A']); git(wt.path, ['commit', '-q', '-m', 'daylight: ' + t.id + ' attempt ' + n]);
+    git(wt.path, ['add', '-A', ...(autofixError ? ['--ignore-errors'] : [])]); git(wt.path, ['commit', '-q', '-m', 'daylight: ' + t.id + ' attempt ' + n]); // after a crashed autofix, keep what git can still read
     if (gf?.kind === 'budget') { fail = { cls: 'harness', reason: 'generator ' + gf.detail }; break; }
+    if (autofixError) { fail = { cls: 'harness', reason: 'autofix failed: ' + autofixError }; feedback = 'autofix failed: ' + autofixError; break; } // the same crash would end every attempt
     diff = git(wt.path, ['diff', wt.base, 'HEAD']).stdout.slice(0, 20000);
     const computational: string[] = [];
     const changed = git(wt.path, ['diff', '--name-only', git(wt.path, ['merge-base', wt.base, 'HEAD']).stdout.trim() || wt.base, 'HEAD']).stdout.split('\n').filter(Boolean);
