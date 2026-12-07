@@ -4,7 +4,7 @@ import { readFileSync, chmodSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmp, put, cli, MIN_YAML } from './helpers.ts';
-import { summarize, readChecks, waitForChecks, hasPrWorkflow, failureLog } from '../src/ci.ts';
+import { summarize, readChecks, waitForChecks, hasPrWorkflow, failureLog, pollSeconds } from '../src/ci.ts';
 import { mergePr } from '../src/pr.ts';
 import { resolveConfig, validate } from '../src/config.ts';
 
@@ -15,7 +15,7 @@ const sh = (d: string, c: string) => spawnSync('bash', ['-c', c], { cwd: d, enco
 /** A bash gh: logs its arguments; `pr view` prints state.json or checks.json, `run view` prints run.log. */
 async function withGh<T>(fn: (g: { dir: string; set: (file: string, content: string) => void; checks: (head: string, rollup: any[]) => void; args: () => string; env: Record<string, string> }) => T | Promise<T>): Promise<T> {
   const dir = tmp(), log = join(dir, 'args.log');
-  const gh = put(dir, 'gh', '#!/bin/bash\necho "$@" >> ' + log + '\nn=$(cat ' + dir + '/fail 2>/dev/null || echo 0); if [ "$n" -gt 0 ]; then echo $((n-1)) > ' + dir + '/fail; echo boom >&2; exit 1; fi\ncase "$1 $2" in\n"pr view") if [[ "$*" == *state,url* ]]; then f=state.json; else f=checks.json; fi; cat ' + dir + '/$f || exit 1;;\n"run view") cat ' + dir + '/run.log || exit 1;;\n*) echo https://github.com/o/r/pull/9;;\nesac\n');
+  const gh = put(dir, 'gh', '#!/bin/bash\necho "$@" >> ' + log + '\nn=$(cat ' + dir + '/fail 2>/dev/null || echo 0); if [ "$n" -gt 0 ]; then echo $((n-1)) > ' + dir + '/fail; echo boom >&2; exit 1; fi\ncase "$1 $2" in\n"pr view") if [[ "$*" == *state,url* ]]; then f=state.json; else f=checks.json; fi; cat ' + dir + '/$f || exit 1;;\n"run view") cat ' + dir + '/run.log || exit 1;;\n"run list") cat ' + dir + '/runs.json 2>/dev/null || echo "[]";;\n*) echo https://github.com/o/r/pull/9;;\nesac\n');
   chmodSync(gh, 0o755);
   const old = process.env.DAYLIGHT_GH; process.env.DAYLIGHT_GH = gh;
   const set = (file: string, content: string) => { put(dir, file, content); };
@@ -54,6 +54,57 @@ test('hasPrWorkflow: only workflows triggered by a push or a pull request count'
   for (const on of ['on: push', 'on: [pull_request]', 'on:\n  pull_request_target:\n    types: [opened]']) assert.equal(hasPrWorkflow(workflow(on)), true, on);
   assert.equal(hasPrWorkflow(workflow('on: workflow_dispatch')), false);
   assert.equal(hasPrWorkflow(workflow('on: [unclosed')), true, 'an unreadable workflow cannot prove there is no CI');
+});
+
+test('readChecks: a green rollup is green only when every workflow run for the head has completed successfully', () => withGh((g) => {
+  g.checks('h', [run('a', 'SUCCESS')]);
+  g.set('runs.json', JSON.stringify([{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: '' }]));
+  assert.equal(readChecks(g.dir, 'b', 'h').state, 'pending', 'a workflow still registering its jobs');
+  assert.match(g.args(), /run list --commit h --json status,conclusion/);
+  g.set('runs.json', JSON.stringify([{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'failure', name: 'ci', url: 'https://github.com/o/r/actions/runs/8' }]));
+  const red = readChecks(g.dir, 'b', 'h');
+  assert.equal(red.state, 'red'); assert.deepEqual(red.failed, [{ name: 'ci', url: 'https://github.com/o/r/actions/runs/8' }]);
+  g.set('runs.json', JSON.stringify([{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }]));
+  assert.equal(readChecks(g.dir, 'b', 'h').state, 'green');
+  g.set('runs.json', 'not json');
+  assert.equal(readChecks(g.dir, 'b', 'h').state, 'error');
+  g.checks('h', [run('a', 'FAILURE')]);
+  const before = g.args();
+  assert.equal(readChecks(g.dir, 'b', 'h').state, 'red');
+  assert.doesNotMatch(g.args().slice(before.length), /run list/, 'runs are read only to confirm a green rollup');
+}));
+
+test('readChecks: a failed run list is an error', () => withGh((g) => {
+  g.checks('h', [run('a', 'SUCCESS')]);
+  put(g.dir, 'gh2', '#!/bin/bash\nif [ "$1 $2" = "run list" ]; then echo nope >&2; exit 1; fi\nexec ' + process.env.DAYLIGHT_GH + ' "$@"\n'); chmodSync(join(g.dir, 'gh2'), 0o755);
+  const old = process.env.DAYLIGHT_GH; process.env.DAYLIGHT_GH = join(g.dir, 'gh2');
+  try { const r = readChecks(g.dir, 'b', 'h'); assert.equal(r.state, 'error'); assert.match(r.detail, /nope/); } finally { process.env.DAYLIGHT_GH = old; }
+}));
+
+test('waitForChecks: green must be seen on two consecutive polls', () => withGh(async (g) => {
+  g.checks('h', [run('a', 'SUCCESS')]);
+  assert.equal((await waitForChecks(g.dir, 'b', 'h', ci())).state, 'green');
+  assert.equal(g.args().split('\n').filter((l) => l.startsWith('pr view')).length, 2);
+}));
+
+test('pollSeconds: a real run never busy-polls; a stubbed gh may', () => {
+  const old = process.env.DAYLIGHT_GH;
+  try {
+    delete process.env.DAYLIGHT_GH;
+    assert.equal(pollSeconds({ ci: { poll_s: 0 } }), 1);
+    assert.equal(pollSeconds({ ci: { poll_s: 15 } }), 15);
+    process.env.DAYLIGHT_GH = '/x/gh';
+    assert.equal(pollSeconds({ ci: { poll_s: 0 } }), 0);
+  } finally { if (old === undefined) delete process.env.DAYLIGHT_GH; else process.env.DAYLIGHT_GH = old; }
+});
+
+test('hasPrWorkflow: a push trigger that cannot fire for the run branch does not count; paths filters do', () => {
+  const no = ['on:\n  push:\n    branches: [main]', 'on:\n  push:\n    branches-ignore: ["daylight/**"]', 'on:\n  push:\n    tags: ["v*"]', 'on:\n  push:\n    branches: ["**", "!daylight/**"]', 'on:\n  push:\n    branches: ["daylight/*"]\n    tags-ignore: ["x"]\n  workflow_dispatch:'];
+  // the last one: daylight/* matches daylight/run-x (no slash after the prefix), so it counts
+  for (const on of no.slice(0, 4)) assert.equal(hasPrWorkflow(workflow(on)), false, on);
+  const yes = ['on:\n  push:\n    branches: ["daylight/**"]', 'on:\n  push:\n    paths: ["src/**"]', 'on:\n  push:\n    branches: [main]\n  pull_request:', 'on:\n  push:\n    branches-ignore: [main]', 'on:\n  push:\n    branches: ["daylight/run-*"]', no[4]];
+  for (const on of yes) assert.equal(hasPrWorkflow(workflow(on)), true, on);
+  assert.equal(hasPrWorkflow(workflow('on:\n  push:\n    branches: [release]'), undefined, 'release'), true, 'the branch given is the one matched');
 });
 
 test('hasPrWorkflow with a commit: a workflow in the commit or in the working tree counts', () => {
@@ -138,6 +189,13 @@ test('remote mergePr refuses a head whose checks are not green', () => withGh(as
   assert.match((await merge(d)).error, /checks are error .*gh did not print JSON/);
   put(d, '.github/workflows/ci.yml', 'on: pull_request\n'); g.checks(head, []);
   assert.match((await merge(d)).error, /checks are none/);
+  assert.doesNotMatch(g.args(), /pr merge/);
+}));
+
+test('remote mergePr refuses a green rollup while a workflow run for the head is unfinished', () => withGh(async (g) => {
+  const { d, head } = approved();
+  g.checks(head, [run('a', 'SUCCESS')]); g.set('runs.json', JSON.stringify([{ status: 'queued', conclusion: '' }]));
+  assert.match((await merge(d)).error ?? '', /merge refused: checks are pending/);
   assert.doesNotMatch(g.args(), /pr merge/);
 }));
 

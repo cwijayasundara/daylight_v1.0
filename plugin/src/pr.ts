@@ -94,7 +94,7 @@ export async function mergePr(cwd: string, cfg: any, o: { branch: string; tier: 
     if (git(cwd, ['merge-base', '--is-ancestor', head, base]).status !== 0) return { error: 'merge failed: ' + head.slice(0, 7) + ' is not on ' + base + ' after the merge' };
   } else {
     const { state, detail } = readChecks(cwd, o.branch, head);
-    if (state !== 'green' && !(state === 'none' && !hasPrWorkflow(cwd, head))) return { error: 'merge refused: checks are ' + state + ' for ' + head.slice(0, 7) + ': ' + detail };
+    if (state !== 'green' && !(state === 'none' && !hasPrWorkflow(cwd, head, o.branch))) return { error: 'merge refused: checks are ' + state + ' for ' + head.slice(0, 7) + ': ' + detail };
     const r = spawnSync(process.env.DAYLIGHT_GH || 'gh', ['pr', 'merge', o.branch, '--squash', '--delete-branch', '--match-head-commit', head], { cwd, encoding: 'utf8' });
     if (r.status !== 0) return { error: 'gh pr merge failed: ' + r.stderr };
   }

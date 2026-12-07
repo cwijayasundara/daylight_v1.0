@@ -265,7 +265,7 @@
         "poll_s": {
           "type": "number",
           "minimum": 0,
-          "description": "Seconds between reads of the checks (default 15)"
+          "description": "Seconds between reads of the checks (default 15). Below 1 is raised to 1 at runtime unless DAYLIGHT_GH points at a stub gh"
         }
       }
     },
