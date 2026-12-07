@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.ts';
-import { doctor } from './doctor.ts';
+import { doctor, scopeInstruction } from './doctor.ts';
 import { check, table, noCodeModeVar } from './ledger.ts';
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -20,7 +20,7 @@ if (cmd === 'config') {
   console.log(flag('resolved') ? JSON.stringify(config, null, 2) : 'ok');
 } else if (cmd === 'doctor') {
   const r = doctor(process.cwd());
-  console.log(flag('json') ? JSON.stringify(r) : 'Code Mode: ' + r.codeMode + (r.instruction ? '\n' + r.instruction : ''));
+  console.log(flag('json') ? JSON.stringify(r) : 'Code Mode: ' + r.codeMode + (r.instruction ? '\n' + r.instruction : '') + (r.workflowScope === false ? '\n' + scopeInstruction : ''));
 } else if (cmd === 'ledger') {
   const root = opt('root') ?? PLUGIN;
   const c = check(root, opt('budget') ? Number(opt('budget')) : undefined);

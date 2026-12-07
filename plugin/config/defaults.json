@@ -106,7 +106,8 @@
       "**/.eslintrc*",
       "**/tsconfig*.json",
       "**/vitest.config.*",
-      "**/jest.config.*"
+      "**/jest.config.*",
+      ".github/workflows/**"
     ],
     "property_globs": [
       "tests/properties/**"

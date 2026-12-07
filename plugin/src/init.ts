@@ -1,11 +1,12 @@
-// Reuses: git, yaml, ingest.ts, and the plugin's own skills/rules/config. Glue: one-command target repo scaffolding (/daylight:init).
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+// Reuses: git, yaml, ingest.ts, GitHub's published setup actions, and the plugin's own skills/rules/config. Glue: one-command target repo scaffolding (/daylight:init).
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 import { git } from './worktree.ts';
 import { detectLanguage, ingest } from './ingest.ts';
+import { resolveConfig } from './config.ts';
 
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..');
 const STACK_CFG: Record<string, { tests: string; smoke: string; lang: string }> = {
@@ -13,6 +14,33 @@ const STACK_CFG: Record<string, { tests: string; smoke: string; lang: string }> 
   python: { tests: 'uv run pytest -v', smoke: 'python3 scripts/smoke.py', lang: 'Python 3.14 (uv + pytest)' },
   rust: { tests: 'cargo test', smoke: 'cargo run --bin smoke', lang: 'Rust (cargo)' },
 };
+
+type Stack = 'ts' | 'python' | 'rust';
+const CI_SETUP: Record<Stack, object[]> = {
+  ts: [{ uses: 'actions/setup-node@v4', with: { 'node-version': 24 } }, { run: 'if [ -f package-lock.json ]; then npm ci; else npm install; fi' }],
+  python: [{ uses: 'astral-sh/setup-uv@v5' }, { run: 'uv sync' }],
+  rust: [{ uses: 'dtolnay/rust-toolchain@stable', with: { components: 'clippy, rustfmt' } }],
+};
+const CI_COMMANDS = ['tests', 'typecheck', 'lint'];
+const CI_FILE = '.github/workflows/daylight-ci.yml';
+
+export function ciWorkflow(stack: Stack, commands: Record<string, string>): string {
+  const checks = CI_COMMANDS.filter((n) => commands[n]).map((n) => ({ name: n, run: commands[n] }));
+  const steps = [{ uses: 'actions/checkout@v4' }, ...CI_SETUP[stack], ...checks];
+  return stringify({ name: 'daylight-ci', on: { pull_request: {} }, jobs: { checks: { 'runs-on': 'ubuntu-latest', steps } } });
+}
+
+/** A line for the init report, or nothing when no workflow is wanted. An existing workflow is never touched. */
+function scaffoldCi(cwd: string, stack: Stack, github?: boolean): string | undefined {
+  if (!github && !git(cwd, ['remote', 'get-url', 'origin']).stdout.includes('github.com')) return;
+  const dir = join(cwd, dirname(CI_FILE));
+  if (existsSync(dir) && readdirSync(dir).some((n) => /\.ya?ml$/.test(n))) return;
+  const commands = resolveConfig(cwd).sensors.commands;
+  if (!CI_COMMANDS.some((n) => commands[n])) return 'ci workflow skipped: daylight.yaml has no tests, typecheck or lint command';
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(cwd, CI_FILE), ciWorkflow(stack, commands));
+  return CI_FILE;
+}
 
 export async function initRepo(cwd: string, cfg: any, o: { stack?: string; gates?: string; github?: boolean } = {}) {
   const created: string[] = [];
@@ -26,7 +54,8 @@ export async function initRepo(cwd: string, cfg: any, o: { stack?: string; gates
 
   const det = detectLanguage(cwd);
   const stack = (o.stack ?? (det.primary === 'Python' ? 'python' : det.primary === 'Rust' ? 'rust' : 'ts')).toLowerCase();
-  const s = STACK_CFG[stack] ?? STACK_CFG.ts;
+  const known = (Object.hasOwn(STACK_CFG, stack) ? stack : 'ts') as Stack;
+  const s = STACK_CFG[known];
   const zero = o.gates === '0';
   if (det.primary && !existsSync(join(cwd, 'daylight.yaml'))) {
     const r = await ingest(cwd, cfg, {});
@@ -51,5 +80,7 @@ export async function initRepo(cwd: string, cfg: any, o: { stack?: string; gates
     if (gh.status === 0) created.push('github repo (' + basename(cwd) + ', private, remote=origin)');
     else created.push('github repo skipped: ' + (gh.stderr || gh.stdout).trim().slice(0, 120));
   }
+  const ci = scaffoldCi(cwd, known, o.github);
+  if (ci) created.push(ci);
   return { ok: true, stack, gates: zero ? 0 : 2, created, next: 'Commit baseline (git add -A && git commit -m "initial baseline"), then run /daylight:run prd.md' + (zero ? ' --agents' : '') };
 }

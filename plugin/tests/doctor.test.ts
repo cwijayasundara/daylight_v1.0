@@ -6,7 +6,7 @@ import { cli, tmp, CM_VAR } from './helpers.ts';
 
 const doctor = (v: string | undefined) => {
   const d = tmp();
-  const r = cli(['doctor', '--json'], { cwd: d, env: { [CM_VAR]: v } });
+  const r = cli(['doctor', '--json'], { cwd: d, env: { [CM_VAR]: v, DAYLIGHT_GH: 'false' } }); // 'false': never ask the real gh
   return { d, r };
 };
 test('AC-7 doctor reports on when Code Mode var is 1', () => {
