@@ -88,7 +88,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/src/stopcheck.ts"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/src/stopcheck.ts",
+            "timeout": 1800
           }
         ]
       }

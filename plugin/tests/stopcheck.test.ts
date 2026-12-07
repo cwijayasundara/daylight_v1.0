@@ -52,6 +52,9 @@ test('stopcheck: a failing lint blocks with its output until the block limit, th
   const ev = readEvents(join(root, '.daylight/audit/r1.jsonl')).filter((e) => e.kind === 'x_stop_check');
   assert.deepEqual(ev.map((e) => [e.task, e.attempt, e.ok, e.blocked]), [['t1', 1, false, true], ['t1', 1, false, true], ['t1', 1, false, false]]);
   assert.equal(typeof ev[0].seconds, 'number');
+  const all = readEvents(join(root, '.daylight/audit/r1.jsonl'));
+  assert.equal(all.filter((e) => e.kind === 'sensor' || e.kind === 'x_cmd').length, 0, 'in-session checks are not gate sensor results');
+  assert.match(ev[0].failed.join(' '), /lint/);
 });
 
 test('stopcheck: tests, coverage, properties and docs are never run inside the session', () => {
@@ -82,10 +85,12 @@ test('stopcheck: an unreadable contract is ignored and exits 0', () => {
   assert.equal(r.code, 0); assert.equal(r.out, '');
 });
 
-test('stopcheck: blocks 0 never blocks', () => {
-  const { d, root } = setup(); put(d, 'src/a.ts', 'BADLINT\n');
-  const r = stop(d, gen(d, root, contract(d, { blocks: 0 })));
+test('stopcheck: blocks 0 disables the hook: no autofix, no sensors, no audit', () => {
+  const { d, root } = setup(); put(d, 'src/a.ts', 'BADLINT\n'); const mark = join(tmp(), 'ran');
+  const fix = tool('touch ' + mark);
+  const r = stop(d, gen(d, root, contract(d, { blocks: 0, sensors: sensors({ commands: { lint: 'touch ' + mark + '; false' }, autofix: [{ glob: 'src/**', cmd: fix + ' {files}' }] }) })));
   assert.equal(r.code, 0); assert.equal(r.out, '');
+  assert.equal(existsSync(mark), false); assert.equal(existsSync(join(root, '.daylight')), false);
 });
 
 test('stopcheck: autofix runs before the checks, so a fixable lint marker does not block', () => {
@@ -94,11 +99,14 @@ test('stopcheck: autofix runs before the checks, so a fixable lint marker does n
   const r = stop(d, gen(d, root, contract(d, { sensors: sensors({ autofix: [{ glob: 'src/**', cmd: fix + ' {files}' }] }) })));
   assert.equal(r.code, 0, r.err); assert.equal(r.out, '');
   assert.equal(readFileSync(join(d, 'src/a.ts'), 'utf8'), '\n');
+  const a = readEvents(join(root, '.daylight/audit/r1.jsonl')).filter((e) => e.kind === 'x_autofix');
+  assert.deepEqual(a.map((e) => [e.phase, e.task, e.attempt]), [['stop', 't1', 1]]);
 });
 
 test('stopcheck: registered as a Stop hook', () => {
   const hooks = JSON.parse(readFileSync(join(PLUGIN, 'hooks/hooks.json'), 'utf8'));
-  assert.ok(hooks.hooks.Stop.some((g: any) => g.hooks.some((h: any) => /src\/stopcheck\.ts/.test(h.command))));
+  const h = hooks.hooks.Stop.flatMap((g: any) => g.hooks).find((x: any) => /src\/stopcheck\.ts/.test(x.command));
+  assert.ok(h); assert.ok(h.timeout >= 1200, 'above one sensor command limit (600s default)');
 });
 
 test('stopcheck: runTask gives the contract to the generator and not to the evaluator', () => {

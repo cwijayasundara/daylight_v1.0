@@ -33,10 +33,11 @@ const verLt = (a: string, b: string) => { const p = (v: string) => v.replace(/^[
 
 /** Seconds a sensor or test command may run: DAYLIGHT_CMD_TIMEOUT_S, else sensors.cmd_timeout_s, else 600. */
 export const cmdTimeoutS = (cfg?: any) => Number(process.env.DAYLIGHT_CMD_TIMEOUT_S) || Number(cfg?.sensors?.cmd_timeout_s) || 600;
-export function runCmd(name: string, cmd: string, cwd: string, cfg?: any): Res {
+/** o.audit false keeps the run out of the audit log (in-session checks on unfinished work are not gate results). */
+export function runCmd(name: string, cmd: string, cwd: string, cfg?: any, o: { audit?: boolean } = {}): Res {
   const limit = cmdTimeoutS(cfg), { NODE_TEST_CONTEXT: _nested, ...env } = process.env; // strip: a nested node --test would otherwise exit 0 without grading (same trap as trace.runTests)
   const t0 = Date.now(), r = spawnSync('bash', ['-c', cmd], { cwd, env, encoding: 'utf8', timeout: limit * 1000 });
-  append(auditFile(cwd), { kind: 'x_cmd', phase: 'sensors', label: name, seconds: (Date.now() - t0) / 1000, cached: false });
+  if (o.audit !== false) append(auditFile(cwd), { kind: 'x_cmd', phase: 'sensors', label: name, seconds: (Date.now() - t0) / 1000, cached: false });
   if (r.error && (r.error as any).code === 'ETIMEDOUT') return { name, ok: false, messages: [name + ' timed out after ' + limit + 's -> a hanging command is a failure: find what blocks (open handles, watch mode, network)'] };
   const out = (r.stdout ?? '') + (r.stderr ?? '');
   if (r.status === 0) return { name, ok: true, messages: [], out };
@@ -44,7 +45,7 @@ export function runCmd(name: string, cmd: string, cwd: string, cfg?: any): Res {
   return { name, ok: false, messages: [name + ' failed (exit ' + r.status + '): ' + tail + ' -> fix the failing ' + name + ' output above'], out };
 }
 /** o.docs adds the run-ready docs check (docs.ts); it runs on the task that owns the docs and on the finished branch, not on earlier tasks. */
-export function runFast(cwd: string, cfg: any, only?: string[], o: { docs?: boolean; cacheRoot?: string } = {}): { ok: boolean; results: Res[] } {
+export function runFast(cwd: string, cfg: any, only?: string[], o: { docs?: boolean; cacheRoot?: string; audit?: boolean } = {}): { ok: boolean; results: Res[] } {
   const key = !only && o.cacheRoot ? treeKey(cwd, cfg, String(!!o.docs)) : null, testsKey = key && treeKey(cwd, cfg, '');
   const hit = key ? cacheGet(o.cacheRoot!, key) : undefined;
   if (hit) {
@@ -59,14 +60,14 @@ export function runFast(cwd: string, cfg: any, only?: string[], o: { docs?: bool
   for (const r of out.results) delete r.out;
   return out;
 }
-function runFastUncached(cwd: string, cfg: any, only?: string[], o: { docs?: boolean } = {}): { ok: boolean; results: Res[] } {
+function runFastUncached(cwd: string, cfg: any, only?: string[], o: { docs?: boolean; audit?: boolean } = {}): { ok: boolean; results: Res[] } {
   const s = cfg.sensors, files = srcFiles(cwd), results: Res[] = [];
   const want = (n: string) => !only || only.includes(n);
   const rel = (f: string) => relative(cwd, f);
   const texts = files.map((f) => ({ f: rel(f), t: readFileSync(f, 'utf8') }));
   for (const n of s.required) {
     if (!want(n) || ['docs', 'secrets', 'complexity', 'duplication', 'layers', 'advisories', 'coverage'].includes(n)) continue;
-    results.push(s.commands[n] ? runCmd(n, s.commands[n], cwd, cfg) : { name: n, ok: false, messages: ['required sensor "' + n + '" has no command in daylight.yaml -> set sensors.commands.' + n] });
+    results.push(s.commands[n] ? runCmd(n, s.commands[n], cwd, cfg, o) : { name: n, ok: false, messages: ['required sensor "' + n + '" has no command in daylight.yaml -> set sensors.commands.' + n] });
   }
   if (s.required.includes('coverage') && want('coverage')) {
     const f = join(cwd, 'coverage/coverage-summary.json');
@@ -104,7 +105,7 @@ function runFastUncached(cwd: string, cfg: any, only?: string[], o: { docs?: boo
     results.push({ name: 'secrets', ok: !m.length, messages: m });
   }
   if (o.docs || only?.includes('docs')) results.push(docsCheck(cwd));
-  for (const r of results) append(auditFile(cwd), { kind: 'sensor', phase: 'sensors', name: r.name, ok: r.ok, messages: r.messages.slice(0, 5) });
+  if (o.audit !== false) for (const r of results) append(auditFile(cwd), { kind: 'sensor', phase: 'sensors', name: r.name, ok: r.ok, messages: r.messages.slice(0, 5) });
   return { ok: results.every((r) => r.ok), results };
 }
 export function format(results: Res[], cap: number): string {

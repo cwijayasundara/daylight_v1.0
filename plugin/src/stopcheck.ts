@@ -13,20 +13,20 @@ export interface StopContract { task: { id: string; paths: string[] }; base: str
 export const SLOW = ['tests', 'coverage', 'properties', 'docs'];
 export const stopCounter = (root: string, task: string, attempt: number) => join(root, '.daylight/stop', task + '-' + attempt);
 
-export function stopCheck(cwd: string, c: StopContract): { ok: boolean; reason: string } {
+export function stopCheck(cwd: string, c: StopContract, file = auditFile(cwd)): { ok: boolean; reason: string; failed: string[] } {
   const guard = { protected_paths: c.guard?.protected_paths ?? [], property_globs: c.guard?.property_globs ?? [] };
   const cfg = { sensors: { ...c.sensors, required: (c.sensors.required ?? []).filter((n: string) => !SLOW.includes(n)) }, guard };
   if (cfg.sensors.autofix?.length) {
     try {
       const targets = autofixTargets(changedFiles(cwd, c.base), { editable: c.editable, protectedGlobs: guard.protected_paths, propertyGlobs: guard.property_globs, attempt: c.attempt });
-      runAutofix(cwd, targets, cfg.sensors.autofix, cfg, { phase: 'stop', task: c.task.id, attempt: c.attempt });
+      runAutofix(cwd, targets, cfg.sensors.autofix, cfg, { file, phase: 'stop', task: c.task.id, attempt: c.attempt });
     } catch (e) { console.error('daylight stopcheck autofix error: ' + (e as Error).message); } // the checks still run on the unfixed files
   }
-  const { results } = runFast(cwd, cfg); // no cacheRoot: never cached
+  const { results } = runFast(cwd, cfg, undefined, { audit: false }); // no cacheRoot: never cached; no sensor/x_cmd events: unfinished work is not a gate result
   const scope = scopeViolations(changedFiles(cwd, c.base), c.task, guard.protected_paths, c.editable);
   const all: Res[] = [...results, { name: 'scope', ok: !scope.length, messages: scope }];
-  const ok = all.every((r) => r.ok);
-  return { ok, reason: ok ? '' : 'Daylight checks failed — fix these before stopping:\n' + format(all.filter((r) => !r.ok), Number(c.sensors.output_line_cap) || 20) };
+  const ok = all.every((r) => r.ok), failed = all.filter((r) => !r.ok).map((r) => r.name);
+  return { ok, failed, reason: ok ? '' : 'Daylight checks failed — fix these before stopping:\n' + format(all.filter((r) => !r.ok), Number(c.sensors.output_line_cap) || 20) };
 }
 
 if (process.argv[1]?.endsWith('stopcheck.ts')) {
@@ -34,15 +34,20 @@ if (process.argv[1]?.endsWith('stopcheck.ts')) {
     const raw = process.env.DAYLIGHT_STOP_CONTRACT;
     if (process.env.DAYLIGHT_ROLE === 'generator' && raw) {
       const p = JSON.parse(readFileSync(0, 'utf8') || '{}'), cwd = p.cwd ?? process.cwd();
-      const c = JSON.parse(raw) as StopContract;
-      const root = process.env.DAYLIGHT_AUDIT_ROOT || cwd, t0 = Date.now();
-      const { ok, reason } = stopCheck(cwd, c);
-      const counter = stopCounter(root, c.task.id, c.attempt);
-      const used = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) || 0 : 0;
-      const blocked = !ok && used < (Number(c.blocks) || 0);
-      if (blocked) { mkdirSync(join(root, '.daylight/stop'), { recursive: true }); writeFileSync(counter, String(used + 1)); }
-      append(auditFile(cwd), { kind: 'x_stop_check', phase: 'stop', task: c.task.id, attempt: c.attempt, ok, blocked, seconds: (Date.now() - t0) / 1000 });
-      if (blocked) console.log(JSON.stringify({ decision: 'block', reason }));
+      const c = JSON.parse(raw) as StopContract, limit = Number(c.blocks) || 0;
+      if (limit > 0) { // inner.stop_blocks 0 disables the hook: no autofix, no sensors, no audit
+        const root = process.env.DAYLIGHT_AUDIT_ROOT || cwd, file = auditFile(cwd), t0 = Date.now();
+        let res: { ok: boolean | null; reason: string; failed: string[] } = { ok: null, reason: '', failed: [] }, blocked = false, error: string | undefined;
+        try {
+          res = stopCheck(cwd, c, file);
+          const counter = stopCounter(root, c.task.id, c.attempt);
+          const used = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) || 0 : 0;
+          blocked = res.ok === false && used < limit;
+          if (blocked) { mkdirSync(join(root, '.daylight/stop'), { recursive: true }); writeFileSync(counter, String(used + 1)); }
+        } catch (e) { error = (e as Error).message; console.error('daylight stopcheck error: ' + error); }
+        finally { append(file, { kind: 'x_stop_check', phase: 'stop', task: c.task.id, attempt: c.attempt, ok: res.ok, blocked, failed: res.failed, seconds: (Date.now() - t0) / 1000, ...(error ? { error } : {}) }); }
+        if (blocked) console.log(JSON.stringify({ decision: 'block', reason: res.reason }));
+      }
     }
   } catch (e) { console.error('daylight stopcheck error: ' + (e as Error).message); }
 }
