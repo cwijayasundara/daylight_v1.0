@@ -70,8 +70,12 @@ flowchart TD
   P5 -->|fail| FIX[Fix task with cited findings]
   FIX --> P4
   P5 --> P6[P6 Run judge Opus, then /code-review and /security-review once per intent - review ledger]
+  P6 -->|a review fails or spends its budget| STOP[Stop for a human]
   P6 --> P7[P7 PR with matrix, sensors, verdicts, reviews, HTML report]
-  P7 --> G2{{Gate 2: keyed to head SHA, tier policy}}
+  P7 --> CI[CI: wait for the checks on that head, remote only]
+  CI -->|red, under ci.max_rounds| FIX
+  CI -->|red at the cap, missing, timeout, unreadable| STOP
+  CI -->|green, or no CI configured| G2{{Gate 2: keyed to head SHA, tier policy}}
   G2 -->|reject: blocking or important located findings, capped fix rounds| FIX
   G2 -->|approve| MRG[Squash merge, delete branch, wiki update]
   MRG --> P8[P8 Deploy and smoke: service up + health, or job build + smoke run]
@@ -117,9 +121,11 @@ sequenceDiagram
   loop attempt 1..retries.task+1
     O->>A: x_context (tokens passed), x_dispatch (model, effort)
     O->>G: task + allowed paths (+ diff and cited feedback on retries)
-    G->>W: failing AC-tagged tests, daylight red (recorded red), commit
+    G->>W: failing AC-tagged tests, commit
     G->>W: implement to green, refactor, commit
-    O->>S: tdd check, tests, typecheck, lint, complexity, duplication, secrets
+    G->>S: on stop: autofix, cheap sensors, scope (blocks up to inner.stop_blocks)
+    O->>W: autofix the changed files, commit
+    O->>S: red-at-base, tests, typecheck, lint, complexity, duplication, secrets
     O->>E: diff, rubric, traceability matrix
     E-->>O: JSON verdict with citations
     O->>A: verdict (computational failure always wins)
@@ -175,6 +181,7 @@ flowchart LR
     PRE[PreToolUse: guard.ts then hook.ts]
     POST[PostToolUse and PostToolUseFailure: hook.ts]
     SUBH[SubagentStart/Stop, Stop: hook.ts]
+    STP[Stop: stopcheck.ts, generator sessions only]
     UPS[UserPromptSubmit: notice.ts]
   end
   PRE -->|exit 2 = deny| DENY[x_denial event]
@@ -190,7 +197,7 @@ flowchart LR
 - **REPL-aware** (Code Mode): `REPL` calls are logged with the full JavaScript and `stdout/stderr/result`; inner calls link via `parent_id` (verified in a live session, see [docs/spikes.md](docs/spikes.md); inner calls did not fire their own hooks, so the REPL record is the audit of the batch). `audit reconstruct` rebuilds a batch from the log.
 - **Hash chain**: each line carries the SHA-256 of the previous line; a `.head` file anchors the last hash and count, so edits, removals and tail truncation are detected.
 - **Redaction** of secret patterns happens per string before serialisation, so escapes are never corrupted; readers skip a malformed line instead of crashing.
-- **Guards** (all PreToolUse, none sandbox-dependent): credential paths, push to default branch, foreign deploy targets, generator edits to rubric / spec / sensor config / `daylight.yaml`, and (from attempt 2) edits to property-evidence files under `guard.property_globs`.
+- **Guards** (all PreToolUse, none sandbox-dependent): credential paths, push to default branch, foreign deploy targets, generator edits to rubric / spec / sensor config / `daylight.yaml` / `.github/workflows/**`, and (from attempt 2) edits to property-evidence files under `guard.property_globs`.
 - `DAYLIGHT_AUDIT_ROOT` makes hooks fired inside task worktrees write to the run's main log.
 
 ## 7. Module map
@@ -205,7 +212,9 @@ flowchart LR
 | Design and gates | `design.ts`, `gate.ts`, `state.ts` | Superpowers brainstorming, `claude -p` approver |
 | Plan and inner loop | `plan.ts`, `planlint.ts`, `contract.ts`, `context.ts`, `loop.ts`, `worktree.ts`, `tdd.ts`, `verdict.ts` | subagents, git worktrees |
 | Verification | `sensors.ts`, `propcheck.ts`, `docs.ts`, `trace.ts`, `review.ts`, `reviewledger.ts`, `judge.ts`, `pr-decision.ts` | project test/tsc/lint commands, `/code-review`, `/security-review` |
-| Delivery | `pr.ts`, `delivery.ts`, `compose.ts`, `deploy.ts`, `pipeline.ts` | gh, docker compose |
+| Agent sessions | `agent.ts` | `claude` isolation, tool and budget flags |
+| In-session checks and autofix | `stopcheck.ts`, `autofix.ts` | Stop hook protocol, `sensors.ts`, the project's formatters, git |
+| Delivery | `pr.ts`, `ci.ts`, `delivery.ts`, `compose.ts`, `deploy.ts`, `pipeline.ts` | gh, docker compose |
 | Knowledge | `wiki.ts`, `ingest.ts` | git, README and tool configs as evidence |
 | Improvement | `reflect.ts`, `dream.ts`, `efficiency.ts`, `replay.ts`, `definition.ts`, `benchmark.ts` | `claude -p` JSON usage, git, cron |
 | Entry | `cli.ts`, `../bin/daylight` | node |
@@ -244,6 +253,21 @@ Measured on Auto-Resolve 01c (91 min, about $14): the suite ran 4-5 times per at
 - **Gates and state.** Gates reset per run; design `human_required` is honoured; a human Gate 2 approval of HEAD survives `--resume` (ingest's config proposal is accepted only before design, so HEAD does not move); local merge checks out base and proves the head landed; command timeout is configurable.
 - **Human touch points.** `notify.ts` writes `.daylight/gate-request.md` and notifies; `approve.ts` records a human decision and finishes the waiting step (resume, or merge/deploy/reflect).
 - **Tokens.** Retries get the diff stat and a `git diff` pointer instead of up to 20 kB of diff; the design prompt names what to read and asks not to survey the repository.
+
+## 9b. Agent sessions, in-session checks and CI (2026-12-07)
+
+Design: [docs/superpowers/specs/2026-12-07-minions-items-1-5-design.md](docs/superpowers/specs/2026-12-07-minions-items-1-5-design.md). Tested with stubbed `claude` and `gh` only: **the live checks and the before/after measurement have not been run.**
+
+- **Launcher** (`agent.ts`). `agentArgs(role, prompt, cfg)` builds the arguments of every `claude` call: `--setting-sources project,local --strict-mcp-config` (dropped when `agents.inherit_user_settings`), `--plugin-dir`, `--tools` and `--allowedTools` from `ROLE_TOOLS`, and `--max-budget-usd` from `agents.max_budget_usd.<role>`.
+- **Spent budget.** `agentFailure` tells a spent budget from other errors. It is never retried and never falls back to another model: a generator or evaluator escalates the task as a harness failure; judge, design, plan and the Gate 2 approver stop the run; the design approver, wiki and dream fail with the reason.
+- **Failed reviews** (`review.ts`). A non-zero exit, an error result or empty text leaves no review artefact (the raw output goes to `<file>.failed`, event `x_review_failed`) and the run stops for a human before any fix task. A failed re-review of a fix is saved in run state and runs again on `--resume`.
+- **Autofix** (`autofix.ts`). Targets are files changed since the task started, inside the task's editable paths, not protected, not property files from attempt 2, and not symlinks. The worktree is snapshotted through a temporary git index; any write outside the targets is restored. Without a snapshot no fixer runs. Event `x_autofix`.
+- **Stop hook** (`stopcheck.ts`). Active only with `DAYLIGHT_ROLE=generator` and the contract the loop passes in `DAYLIGHT_STOP_CONTRACT`. Runs autofix, the sensors except tests, coverage, properties and docs, and the scope check; blocks at most `inner.stop_blocks` times per attempt. It records `x_stop_check` and writes no `sensor` or `x_cmd` events, so unfinished work is not a gate result. A crash in the hook lets the session stop; the loop's own checks still apply.
+- **CI** (`ci.ts`). One state per head SHA from `gh pr view` (GitHub Actions and external checks). The count of red results is kept in run state and survives `--resume`; CI fixes do not use up review fix rounds. A resumed run edits the open PR instead of creating a second one. `mergePr` re-reads the checks and merges with `--match-head-commit`. Event `x_ci`.
+- **Protected workflows.** `config.ts` adds `.github/workflows/**` to `guard.protected_paths` after merging `daylight.yaml`. The guard hook and the task scope check apply it to the generator, and autofix skips it. Design, plan and review sessions are not covered by this guard.
+- **Scaffold** (`init.ts`, `doctor.ts`). `init` writes a CI workflow only where it can pass (see README); `doctor` reports a missing `workflow` token scope.
+
+Known limits: the property-weakening check does not run inside the session; a git failure inside autofix stops the task with an error; fix re-review ids and `.daylight/reviews` are not scoped per run (older than this change); autofix has not been run with real fixers and the workflow has never run on GitHub.
 
 ## 10. Key decisions
 | ADR | Decision |
