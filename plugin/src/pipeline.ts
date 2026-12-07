@@ -25,6 +25,7 @@ import { runFast } from './sensors.ts';
 import { markDocsTask, DOC_FILES } from './docs.ts';
 import { classify } from './tiers.ts';
 import { git } from './worktree.ts';
+import { waitForChecks, failureLog } from './ci.ts';
 import { append, auditFile, runId } from './lib/events.ts';
 import { load as loadEvents, touchpoints } from './metrics.ts';
 import { render as renderReport } from './report.ts';
@@ -72,6 +73,7 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
   let rs: any = { run, base: o.base, input, prd: arg, phases: {}, tasks: {} };
   if (o.resume && oldRs?.run !== run) return { ok: false, stage: 'start', msg: 'no run "' + run + '" to resume' + (oldRs?.run ? ' (the recorded run is "' + oldRs.run + '"; run with DAYLIGHT_RUN=' + oldRs.run + ')' : '') + '; gate state left untouched' };
   if (o.resume) { if (oldRs.input === input) rs = { ...oldRs, prd: oldRs.prd ?? arg }; else append(f, { kind: 'x_resume_invalid', phase: 'resume', reason: 'PRD or base changed; checkpoints discarded' }); }
+  if (o.resume && oldRs.ciRed) rs.ciRed = oldRs.ciRed; // red CI results count for the whole run: a resume never resets them
   const save = () => { mkdirSync(dirname(rsFile), { recursive: true }); writeFileSync(rsFile, JSON.stringify(rs, null, 2)); };
   const mark = (n: string) => { rs.phases[n] = true; save(); };
   const stopIf = (n: string): Result | null => (o.stopAfter === n ? { ok: true, stage: n, msg: 'stopped after ' + n } : null);
@@ -285,6 +287,20 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
     if (pr.status !== 0) return stop('pr', pr.stderr);
     prDone = true; append(f, { kind: 'x_pr', phase: 'pr', out: pr.stdout.trim().slice(0, 200) });
     head = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
+    if (remote) { // spec 4: CI on the pushed head is evidence for Gate 2; a red result gets a fix task of its own, not a review fix round
+      const c = await ph('ci', () => waitForChecks(cwd, branch, head, cfg));
+      append(f, { kind: 'x_ci', phase: 'ci', state: c.state, head, detail: c.detail });
+      const evidence = ['.daylight/audit/' + run + '.jsonl', '.daylight/pr-body.md'];
+      if (c.state === 'red') {
+        rs.ciRed = (rs.ciRed ?? 0) + 1; save();
+        if (rs.ciRed >= cfg.ci.max_rounds) return stopHuman('ci', 'CI red on ' + head.slice(0, 7) + ' (' + rs.ciRed + ' red results, ci.max_rounds ' + cfg.ci.max_rounds + '): ' + c.detail, 'escalation', evidence);
+        const x = await fixTask(round + 1, 'CI failed:\n' + failureLog(cwd, c.failed), 'checks');
+        if (x) return stopHuman(x.stage, x.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']);
+        round--; continue; // a CI fix does not use up a review fix round
+      }
+      if (c.state !== 'green' && c.state !== 'skipped') return stopHuman('ci', 'CI ' + c.state + ' on ' + head.slice(0, 7) + ': ' + c.detail, 'escalation', evidence);
+      if (c.state === 'skipped') { const u = cmd(['pr', 'update', '--branch', branch]); if (u.status !== 0) return stop('pr', u.stderr); } // the body now says there is no CI
+    }
     let d: any = { decision: 'reject', feedback: 'unparseable approver output' };
     // ADR-022: Gate 2 is deterministic over the evidence; the Opus approver is consulted only for the high tier
     const ev = gate2Evidence();

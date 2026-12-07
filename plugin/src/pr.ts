@@ -46,6 +46,7 @@ export function buildBody(cwd: string): { body: string; missing: string[] } {
   const manifests = git(cwd, ['diff', '--name-only', base + '...HEAD']).stdout.split('\n').filter((f) => MANIFEST.test(f));
   if (manifests.length) parts.push('## Dependency manifests changed\n' + manifests.map((f) => '- ' + f).join('\n') + '\n');
   if (hist.length) parts.push('## Run history (failed checks, rejected verdicts and fix rounds in this run)\n' + hist.join('\n') + '\n');
+  if (evs.filter((e) => e.kind === 'x_ci').at(-1)?.state === 'skipped') parts.push('CI: no checks configured for this repository\n');
   parts.push('Daylight-Run: ' + runId());
   return { body: parts.join('\n'), missing };
 }
