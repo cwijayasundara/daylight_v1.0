@@ -243,6 +243,32 @@
         }
       }
     },
+    "ci": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Red CI results per run before it stops for a human (default 2)"
+        },
+        "timeout_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Longest wait for checks to finish (default 1800)"
+        },
+        "appear_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Longest wait for any check to appear (default 120)"
+        },
+        "poll_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Seconds between reads of the checks (default 15)"
+        }
+      }
+    },
     "inner": {
       "type": "object",
       "additionalProperties": false,

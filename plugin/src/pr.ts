@@ -1,4 +1,4 @@
-// Reuses: gh (PR create/merge), /code-review + /security-review artefacts, the audit log. Glue: required-section assembly and the head-SHA merge check.
+// Reuses: gh (PR create/merge), ci.ts (check results), /code-review + /security-review artefacts, the audit log. Glue: required-section assembly and the head-SHA merge check.
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -10,6 +10,7 @@ import { git } from './worktree.ts';
 import { MANIFEST } from './contract.ts';
 import { readLedger, findingKey } from './reviewledger.ts';
 import { parseFindings, classify } from './review.ts';
+import { gh, readChecks, hasPrWorkflow } from './ci.ts';
 
 export function buildBody(cwd: string): { body: string; missing: string[] } {
   const evs = load(auditFile(cwd)), missing: string[] = [];
@@ -48,6 +49,11 @@ export function buildBody(cwd: string): { body: string; missing: string[] } {
   parts.push('Daylight-Run: ' + runId());
   return { body: parts.join('\n'), missing };
 }
+function openPrUrl(cwd: string, branch: string): string | undefined {
+  const r = gh(cwd, ['pr', 'view', branch, '--json', 'state,url']);
+  if (r.status !== 0) return undefined; // no PR for this branch yet
+  try { const pr = JSON.parse(r.stdout); return pr.state === 'OPEN' ? pr.url : undefined; } catch { return undefined; }
+}
 export function createPr(cwd: string, o: { branch: string; base: string; title: string; push: boolean; local?: boolean }) {
   const { body, missing } = buildBody(cwd);
   if (missing.length) return { error: 'PR body is missing required sections: ' + missing.join(', ') };
@@ -56,6 +62,11 @@ export function createPr(cwd: string, o: { branch: string; base: string; title: 
   mkdirSync(join(cwd, '.daylight'), { recursive: true });
   const f = join(cwd, '.daylight/pr-body.md'); writeFileSync(f, body);
   if (o.local) return { url: 'local-pr:' + o.branch + ' (no GitHub remote; body at .daylight/pr-body.md)' };
+  const url = openPrUrl(cwd, o.branch);
+  if (url) { // a resumed run: gh refuses to create a second PR for the branch
+    const e = gh(cwd, ['pr', 'edit', o.branch, '--body-file', f]);
+    return e.status === 0 ? { url } : { error: 'gh pr edit failed: ' + e.stderr };
+  }
   const r = spawnSync(process.env.DAYLIGHT_GH || 'gh', ['pr', 'create', '--base', o.base, '--head', o.branch, '--title', o.title, '--body-file', f], { cwd, encoding: 'utf8' });
   return r.status === 0 ? { url: r.stdout.trim() } : { error: 'gh pr create failed: ' + r.stderr };
 }
@@ -81,6 +92,8 @@ export async function mergePr(cwd: string, cfg: any, o: { branch: string; tier: 
     if (m.status !== 0) { git(cwd, ['merge', '--abort']); return { error: 'merge failed: ' + (m.stderr || m.stdout).trim() }; }
     if (git(cwd, ['merge-base', '--is-ancestor', head, base]).status !== 0) return { error: 'merge failed: ' + head.slice(0, 7) + ' is not on ' + base + ' after the merge' };
   } else {
+    const { state } = readChecks(cwd, o.branch, head);
+    if (state !== 'green' && !(state === 'none' && !hasPrWorkflow(cwd))) return { error: 'merge refused: checks are ' + state + ' for ' + head.slice(0, 7) };
     const r = spawnSync(process.env.DAYLIGHT_GH || 'gh', ['pr', 'merge', o.branch, '--squash', '--delete-branch'], { cwd, encoding: 'utf8' });
     if (r.status !== 0) return { error: 'gh pr merge failed: ' + r.stderr };
   }

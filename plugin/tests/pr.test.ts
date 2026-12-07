@@ -14,7 +14,7 @@ function prRepo(yamlGates = 'gates:\n  design: { approver: agent }\n  pr: { appr
   sh(d, 'git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm init && git checkout -qb daylight/t1');
   put(d, 'src/a.ts', 'export const a = 1;'); sh(d, 'git add -A && git -c user.name=t -c user.email=t@t commit -qm feat');
   const out = join(d, 'gh-body.txt');
-  const gh = put(d, '../gh-' + Math.random().toString(36).slice(2), "#!/bin/bash\necho \"$@\" >> " + out + ".args\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"--body-file\" ]; then cp \"$2\" " + out + "; fi; shift; done\necho https://github.com/o/r/pull/1\n");
+  const gh = put(d, '../gh-' + Math.random().toString(36).slice(2), "#!/bin/bash\necho \"$@\" >> " + out + ".args\nif [[ \"$*\" == *statusCheckRollup* ]]; then echo '{\"headRefOid\":\"'$(git rev-parse daylight/t1)'\",\"statusCheckRollup\":[{\"__typename\":\"CheckRun\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]}'; exit; fi\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"--body-file\" ]; then cp \"$2\" " + out + "; fi; shift; done\necho https://github.com/o/r/pull/1\n");
   chmodSync(gh, 0o755);
   return { d, gh, out, head: sh(d, 'git rev-parse HEAD').stdout.trim() };
 }

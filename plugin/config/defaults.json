@@ -112,6 +112,12 @@
       "tests/properties/**"
     ]
   },
+  "ci": {
+    "max_rounds": 2,
+    "timeout_s": 1800,
+    "appear_s": 120,
+    "poll_s": 15
+  },
   "inner": {
     "max_parallel": 2
   },

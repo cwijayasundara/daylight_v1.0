@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, chmodSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { tmp, put, cli, MIN_YAML } from './helpers.ts';
+import { summarize, readChecks, waitForChecks, hasPrWorkflow, failureLog } from '../src/ci.ts';
+import { mergePr } from '../src/pr.ts';
+import { resolveConfig, validate } from '../src/config.ts';
+
+const URL7 = 'https://github.com/o/r/actions/runs/7/job/1';
+const run = (name: string, conclusion: string | null) => ({ __typename: 'CheckRun', name, status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion, detailsUrl: URL7 });
+const sh = (d: string, c: string) => spawnSync('bash', ['-c', c], { cwd: d, encoding: 'utf8' });
+
+/** A bash gh: logs its arguments; `pr view` prints state.json or checks.json, `run view` prints run.log. */
+async function withGh<T>(fn: (g: { dir: string; set: (file: string, content: string) => void; checks: (head: string, rollup: any[]) => void; args: () => string; env: Record<string, string> }) => T | Promise<T>): Promise<T> {
+  const dir = tmp(), log = join(dir, 'args.log');
+  const gh = put(dir, 'gh', '#!/bin/bash\necho "$@" >> ' + log + '\ncase "$1 $2" in\n"pr view") if [[ "$*" == *state,url* ]]; then f=state.json; else f=checks.json; fi; cat ' + dir + '/$f || exit 1;;\n"run view") cat ' + dir + '/run.log || exit 1;;\n*) echo https://github.com/o/r/pull/9;;\nesac\n');
+  chmodSync(gh, 0o755);
+  const old = process.env.DAYLIGHT_GH; process.env.DAYLIGHT_GH = gh;
+  const set = (file: string, content: string) => { put(dir, file, content); };
+  try {
+    return await fn({ dir, set, checks: (head, rollup) => set('checks.json', JSON.stringify({ headRefOid: head, statusCheckRollup: rollup })), args: () => (existsSync(log) ? readFileSync(log, 'utf8') : ''), env: { DAYLIGHT_GH: gh } });
+  } finally { if (old === undefined) delete process.env.DAYLIGHT_GH; else process.env.DAYLIGHT_GH = old; }
+}
+const ci = (o: object = {}) => ({ ci: { max_rounds: 2, timeout_s: 60, appear_s: 0, poll_s: 0, ...o } });
+const workflow = (on: string) => { const d = tmp(); put(d, '.github/workflows/ci.yml', on + '\njobs: {}\n'); return d; };
+
+test('summarize', () => {
+  assert.equal(summarize([]).state, 'none');
+  assert.equal(summarize([run('a', 'SUCCESS'), run('b', 'SKIPPED')]).state, 'green');
+  assert.equal(summarize([run('a', 'NEUTRAL')]).state, 'green');
+  assert.equal(summarize([run('a', 'FAILURE'), run('b', null)]).state, 'pending');
+  for (const bad of ['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED']) assert.equal(summarize([run('a', bad)]).state, 'red', bad);
+  assert.equal(summarize([{ __typename: 'StatusContext', context: 'circle', state: 'ERROR', targetUrl: 'u' }]).state, 'red');
+  assert.equal(summarize([{ __typename: 'StatusContext', context: 'circle', state: 'SUCCESS', targetUrl: 'u' }]).state, 'green');
+  assert.equal(summarize([{ __typename: 'StatusContext', context: 'circle', state: 'PENDING', targetUrl: 'u' }]).state, 'pending');
+  assert.deepEqual(summarize([run('a', 'FAILURE'), { __typename: 'StatusContext', context: 'circle', state: 'FAILURE', targetUrl: 'u' }]).failed, [{ name: 'a', url: URL7 }, { name: 'circle', url: 'u' }]);
+});
+
+test('readChecks: checks for another head are pending, and an unreadable PR is an error', () => withGh((g) => {
+  g.checks('other', [run('a', 'SUCCESS')]);
+  assert.equal(readChecks(g.dir, 'b', 'head1').state, 'pending');
+  assert.equal(readChecks(g.dir, 'b', 'other').state, 'green');
+  assert.match(g.args(), /pr view b --json headRefOid,statusCheckRollup/);
+  g.set('checks.json', 'not json');
+  assert.equal(readChecks(g.dir, 'b', 'other').state, 'error');
+}));
+
+test('hasPrWorkflow: only workflows triggered by a push or a pull request count', () => {
+  assert.equal(hasPrWorkflow(tmp()), false);
+  for (const on of ['on: push', 'on: [pull_request]', 'on:\n  pull_request_target:\n    types: [opened]']) assert.equal(hasPrWorkflow(workflow(on)), true, on);
+  assert.equal(hasPrWorkflow(workflow('on: workflow_dispatch')), false);
+  assert.equal(hasPrWorkflow(workflow('on: [unclosed')), true, 'an unreadable workflow cannot prove there is no CI');
+});
+
+test('waitForChecks: no checks is skipped without a workflow and missing with one', () => withGh(async (g) => {
+  g.checks('h', []);
+  assert.equal((await waitForChecks(tmp(), 'b', 'h', ci())).state, 'skipped');
+  assert.equal((await waitForChecks(workflow('on: pull_request'), 'b', 'h', ci())).state, 'missing');
+}));
+
+test('waitForChecks: a check still running at the deadline is a timeout; finished and unreadable results return at once', () => withGh(async (g) => {
+  g.checks('h', [run('a', null)]);
+  assert.equal((await waitForChecks(g.dir, 'b', 'h', ci({ timeout_s: 0 }))).state, 'timeout');
+  g.checks('h', [run('a', 'SUCCESS')]);
+  assert.equal((await waitForChecks(g.dir, 'b', 'h', ci())).state, 'green');
+  g.checks('h', [run('a', 'FAILURE')]);
+  assert.equal((await waitForChecks(g.dir, 'b', 'h', ci())).state, 'red');
+  g.set('checks.json', 'not json');
+  assert.equal((await waitForChecks(g.dir, 'b', 'h', ci())).state, 'error');
+}));
+
+test('failureLog: the trimmed failed log of each Actions run, name and URL for anything else', () => withGh((g) => {
+  g.set('run.log', Array.from({ length: 400 }, (_, i) => 'line ' + (i + 1)).join('\n') + '\n');
+  const out = failureLog(g.dir, [{ name: 'unit', url: URL7 }, { name: 'circle', url: 'https://circleci.com/x' }]);
+  assert.match(out, /unit/); assert.match(out, /line 400/); assert.match(out, /^line 251$/m); assert.doesNotMatch(out, /^line 250$/m);
+  assert.match(out, /circle.*https:\/\/circleci\.com\/x/);
+  assert.equal(g.args().trim(), 'run view 7 --log-failed');
+  g.set('run.log', 'x'.repeat(20000));
+  assert.ok(failureLog(g.dir, [{ name: 'unit', url: URL7 }]).length < 8200);
+}));
+
+function approved() {
+  const d = tmp();
+  put(d, 'daylight.yaml', MIN_YAML + 'wiki:\n  enabled: false\n'); put(d, '.gitignore', '.daylight/\n'); put(d, 'a.txt', 'a');
+  const G = 'git -c user.name=t -c user.email=t@t';
+  sh(d, 'git init -q -b main && git add -A && ' + G + ' commit -qm A && git checkout -qb daylight/run-x');
+  put(d, 'b.txt', 'b'); sh(d, 'git add -A && ' + G + ' commit -qm B');
+  const head = sh(d, 'git rev-parse HEAD').stdout.trim();
+  assert.equal(cli(['gate', 'decide', 'pr', '--decision', 'approve', '--source', 'human', '--head', head], { cwd: d, env: { DAYLIGHT_RUN: 'x' } }).code, 0);
+  return { d, head };
+}
+const merge = (d: string) => mergePr(d, resolveConfig(d), { branch: 'daylight/run-x', tier: 'high' }) as Promise<any>;
+
+test('remote mergePr refuses a head whose checks are not green', () => withGh(async (g) => {
+  const { d, head } = approved();
+  for (const [rollup, state] of [[[run('a', 'FAILURE')], 'red'], [[run('a', null)], 'pending']] as const) {
+    g.checks(head, [...rollup]);
+    assert.equal((await merge(d)).error, 'merge refused: checks are ' + state + ' for ' + head.slice(0, 7));
+  }
+  put(d, '.github/workflows/ci.yml', 'on: pull_request\n'); g.checks(head, []);
+  assert.match((await merge(d)).error, /checks are none/);
+  assert.doesNotMatch(g.args(), /pr merge/);
+}));
+
+test('remote mergePr merges on green checks, and on no checks when the repo has no CI', () => withGh(async (g) => {
+  const { d, head } = approved();
+  for (const rollup of [[run('a', 'SUCCESS')], []]) {
+    g.checks(head, rollup);
+    const r = await merge(d);
+    assert.equal(r.error, undefined, r.error);
+  }
+  assert.equal(g.args().match(/pr merge/g)?.length, 2);
+}));
+
+test('remote createPr updates a PR that is already open instead of creating a second one', () => withGh((g) => {
+  const { d } = approved();
+  const env = { DAYLIGHT_RUN: 'x', ...g.env };
+  put(d, '.daylight/trace.json', JSON.stringify({ rows: [{ ac: 'AC-1', tests: ['AC-1 one'], result: 'PASS' }] }));
+  for (const [kind, data] of [['sensor', { name: 'tests', ok: true }], ['verdict', { role: 'evaluator', verdict: 'pass' }]] as const) cli(['audit', 'emit', '--kind', kind, '--data', JSON.stringify(data)], { cwd: d, env });
+  for (const k of ['code-review', 'security-review']) put(d, '.daylight/reviews/' + k + '.txt', 'No findings.');
+  const create = () => cli(['pr', 'create', '--branch', 'daylight/run-x', '--base', 'main', '--title', 'T', '--no-push'], { cwd: d, env });
+  g.set('state.json', JSON.stringify({ state: 'OPEN', url: 'https://github.com/o/r/pull/3' }));
+  const open = create();
+  assert.equal(open.code, 0, open.err);
+  assert.equal(JSON.parse(open.out).url, 'https://github.com/o/r/pull/3');
+  assert.match(g.args(), /pr view daylight\/run-x --json state,url/);
+  assert.match(g.args(), /pr edit daylight\/run-x --body-file/);
+  assert.doesNotMatch(g.args(), /pr create/);
+  g.set('state.json', JSON.stringify({ state: 'MERGED', url: 'https://github.com/o/r/pull/3' }));
+  assert.equal(create().code, 0);
+  assert.match(g.args(), /pr create/);
+}));
+
+test('ci config: defaults and schema bounds', () => {
+  assert.deepEqual(resolveConfig(tmp()).ci, { max_rounds: 2, timeout_s: 1800, appear_s: 120, poll_s: 15 });
+  const base = { gates: {}, deploy: { target: 'local' } };
+  assert.deepEqual(validate({ ...base, ci: { max_rounds: 1, timeout_s: 0, appear_s: 0, poll_s: 0 } }), []);
+  for (const bad of [{ max_rounds: 0 }, { timeout_s: -1 }, { appear_s: -1 }, { poll_s: -1 }, { other: 1 }]) assert.notDeepEqual(validate({ ...base, ci: bad }), [], JSON.stringify(bad));
+});
