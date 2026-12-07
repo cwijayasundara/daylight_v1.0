@@ -278,6 +278,12 @@
           "minimum": 1,
           "maximum": 8,
           "description": "Most tasks the inner loop runs at the same time (default 2)"
+        },
+        "stop_blocks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5,
+          "description": "Times a generator session may be sent back to fix failing cheap checks before it is allowed to stop (default 2, 0 disables)"
         }
       }
     },

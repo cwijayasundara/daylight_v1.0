@@ -121,7 +121,8 @@
     "poll_s": 15
   },
   "inner": {
-    "max_parallel": 2
+    "max_parallel": 2,
+    "stop_blocks": 2
   },
   "agents": {
     "inherit_user_settings": false,

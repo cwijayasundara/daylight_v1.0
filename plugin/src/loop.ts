@@ -17,6 +17,7 @@ import { propertyWeakened } from './guard.ts';
 import { docsInstruction } from './docs.ts';
 import { agentArgs, agentFailure } from './agent.ts';
 import { autofixTargets, changedFiles, runAutofix } from './autofix.ts';
+import { stopCounter, type StopContract } from './stopcheck.ts';
 
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..');
 export interface Sensor { ok: boolean; messages: string }
@@ -62,7 +63,9 @@ export async function runTask(cwd: string, t: Task, cfg: any, opts: Opts = {}): 
       tddInstruction(t, join(PLUGIN, 'src/cli.ts'), cfg.sensors.commands.tests ?? 'npm test', mode) + (t.docs ? docsInstruction() : '') + (t.feedback ? '\n\n## Review findings to fix\n' + t.feedback : '') + (n > 1 ? '\n\n## Changes so far\n' + git(wt.path, ['diff', '--stat', wt.base, 'HEAD']).stdout.trim().split('\n').slice(-40).join('\n') + '\nInspect them with: git diff ' + wt.base + ' (your worktree already holds them; read only the parts the feedback below concerns)' : '') + (n > 1 || feedback ? '\n\n## Cited feedback to fix\n' + feedback : '');
     append(file, { kind: 'x_context', phase, task: t.id, attempt: n, role: 'generator', tokens: Math.ceil(prompt.length / 4), chars: prompt.length, budget: cfg.context.budget_tokens, over_budget: Math.ceil(prompt.length / 4) > cfg.context.budget_tokens });
     append(file, { kind: 'x_dispatch', phase, task: t.id, attempt: n, role: 'generator', model: cfg.models.generator, effort });
-    const g = await claude(agentArgs('generator', prompt, cfg, { agent: 'daylight:generator', model: cfg.models.generator, effort }), wt.path, { DAYLIGHT_ROLE: 'generator', DAYLIGHT_RUN: process.env.DAYLIGHT_RUN ?? '', DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_ATTEMPT: String(n) });
+    rmSync(stopCounter(cwd, t.id, n), { force: true }); // a counter left by an earlier run must not use up this attempt's blocks
+    const stopContract: StopContract = { task: { id: t.id, paths: t.paths }, base: wt.base, editable, attempt: n, sensors: cfg.sensors, guard: cfg.guard ?? {}, blocks: cfg.inner?.stop_blocks ?? 2 };
+    const g = await claude(agentArgs('generator', prompt, cfg, { agent: 'daylight:generator', model: cfg.models.generator, effort }), wt.path, { DAYLIGHT_ROLE: 'generator', DAYLIGHT_RUN: process.env.DAYLIGHT_RUN ?? '', DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_ATTEMPT: String(n), DAYLIGHT_STOP_CONTRACT: JSON.stringify(stopContract) });
     const gr = parseResult(g.stdout);
     append(file, { kind: 'x_usage', phase, task: t.id, role: 'generator', model: cfg.models.generator, ...usageFields(gr.usage, gr.cost) });
     const gf = agentFailure(g); // any other generator error still leaves partial work to grade

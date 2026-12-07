@@ -82,6 +82,15 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/src/vibe.ts"
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}\"/src/stopcheck.ts"
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
