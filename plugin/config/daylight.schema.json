@@ -186,6 +186,63 @@
         }
       }
     },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inherit_user_settings": {
+          "type": "boolean",
+          "description": "Let spawned claude sessions load user settings and MCP servers, e.g. for a custom API endpoint (default false)"
+        },
+        "max_budget_usd": {
+          "type": "object",
+          "description": "Spend cap per claude call, by role; hitting it is a harness failure",
+          "additionalProperties": false,
+          "properties": {
+            "generator": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "evaluator": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "judge": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "design": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "plan": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "approver": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "gate": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "review": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "wiki": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "dream": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        }
+      }
+    },
     "inner": {
       "type": "object",
       "additionalProperties": false,

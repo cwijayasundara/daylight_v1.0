@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { append, auditFile } from './lib/events.ts';
 import { reviewed, recordReview } from './reviewledger.ts';
+import { agentArgs } from './agent.ts';
+import { resolveConfig } from './config.ts';
 
 /** Runs a review at most once per intent (the PR branch by default): a repeat returns the stored artefact unless force is set. */
 export function capture(cwd: string, kind: 'code-review' | 'security-review', level = 'medium', target = '', o: { intent?: string; force?: boolean; range?: string } = {}) {
@@ -16,7 +18,7 @@ export function capture(cwd: string, kind: 'code-review' | 'security-review', le
     : kind === 'code-review' ? ('/code-review ' + level + ' ' + target).trim()
     : hasOrigin ? '/security-review'
     : 'Perform a thorough security review of the changes on this branch compared to its base commit (inspect `git diff` against the base branch). Report any security vulnerabilities as a JSON array of {"file","line","summary","repro"} or [] if none.';
-  const r = spawnSync(process.env.DAYLIGHT_CLAUDE || 'claude', ['-p', cmd, '--output-format', 'json', '--allowedTools', 'Read,Grep,Glob,Bash'], { cwd, encoding: 'utf8' });
+  const r = spawnSync(process.env.DAYLIGHT_CLAUDE || 'claude', agentArgs('review', cmd, resolveConfig(cwd)), { cwd, encoding: 'utf8' });
   let text = r.stdout, usage = null, cost = null;
   try { const j = JSON.parse(r.stdout); text = String(j.result ?? ''); usage = j.usage ?? null; cost = j.total_cost_usd ?? null; } catch { /* raw */ }
   mkdirSync(join(cwd, '.daylight/reviews'), { recursive: true });

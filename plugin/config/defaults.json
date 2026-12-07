@@ -115,6 +115,21 @@
   "inner": {
     "max_parallel": 2
   },
+  "agents": {
+    "inherit_user_settings": false,
+    "max_budget_usd": {
+      "generator": 5,
+      "evaluator": 3,
+      "judge": 3,
+      "design": 8,
+      "plan": 2,
+      "approver": 3,
+      "gate": 3,
+      "review": 6,
+      "wiki": 1,
+      "dream": 5
+    }
+  },
   "notify": {
     "command": ""
   }

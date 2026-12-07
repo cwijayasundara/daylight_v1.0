@@ -7,12 +7,12 @@ import { git } from './worktree.ts';
 import { append, auditFile, readEvents, readLines } from './lib/events.ts';
 import { loadPlan } from './plan.ts';
 import { editablePaths, isEditable } from './contract.ts';
+import { agentArgs } from './agent.ts';
 
-const PLUGIN = new URL('..', import.meta.url).pathname;
 export async function judge(cwd: string, cfg: any, o: { spec: string; task?: string; base?: string }) {
   const diff = git(cwd, ['diff', (o.base ?? 'main') + '...HEAD']).stdout.slice(0, 30000);
   const prompt = 'Judge this whole run against the spec.\n## Facts established by the harness\n- Automated tests, sensors, scope check, and delivery verification have ALREADY PASSED on this branch.\n- You have Read/Grep/Glob only; do NOT fail or return inconclusive because you cannot execute commands.\n- Judge ONLY spec-match and code defects visible in the diff.\n## Spec\n' + readFileSync(o.spec, 'utf8') + '\n## Diff\n' + diff + '\nReply ONLY JSON {"verdict":"pass|fail","criteria":[{"id":"spec-match|scope|build","result":"pass|fail","cite":"file:line"}],"feedback":""}. A fail needs a file:line citation.';
-  const ask = (p: string) => claude(['-p', p, '--agent', 'daylight:judge', '--model', cfg.models.judge, '--effort', cfg.effort.judge, '--plugin-dir', PLUGIN, '--output-format', 'json', '--allowedTools', 'Read,Grep,Glob'], cwd);
+  const ask = (p: string) => claude(agentArgs('judge', p, cfg, { agent: 'daylight:judge', model: cfg.models.judge, effort: cfg.effort.judge }), cwd);
   let r = await ask(prompt), pr = parseResult(r.stdout), v: any;
   try { v = normalize(extractJson(pr.text)); } catch { v = { effective: 'inconclusive', criteria: [], citations: [] }; }
   if (v.effective === 'inconclusive') {

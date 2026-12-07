@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { git } from './worktree.ts';
 import { claude, parseResult, usageFields } from './loop.ts';
 import { append, auditFile } from './lib/events.ts';
+import { agentArgs } from './agent.ts';
 
 const h = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 const walk = (d: string): string[] => (existsSync(d) ? readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : [join(d, n)])) : []);
@@ -39,7 +40,7 @@ export async function update(cwd: string, cfg: any, o: { sha?: string; summarize
     const exports = files.map((f, i) => '- ' + f + ': ' + ([...texts[i].matchAll(/^export\s+(?:async\s+)?(?:function|class|const|interface|type|enum)\s+([\w$]+)/gm)].map((m) => m[1]).join(', ') || '(none)')).join('\n');
     let summary = '';
     if (o.summarize) {
-      const r = await claude(['-p', 'In two sentences describe module ' + name + ' with exports:\n' + exports, '--model', cfg.models.wiki, '--effort', 'low', '--output-format', 'json'], cwd);
+      const r = await claude(agentArgs('wiki', 'In two sentences describe module ' + name + ' with exports:\n' + exports, cfg, { model: cfg.models.wiki, effort: 'low' }), cwd);
       const pr = parseResult(r.stdout); summary = '## Summary\n' + pr.text.trim() + '\n\n';
       append(auditFile(cwd), { kind: 'x_usage', phase: 'wiki', model: cfg.models.wiki, ...usageFields(pr.usage, pr.cost) });
     }

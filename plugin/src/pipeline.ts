@@ -20,6 +20,7 @@ import { load, resetGates } from './state.ts';
 import { requestHuman } from './notify.ts';
 import { loadPlan, isFastPath, fastPlan } from './plan.ts';
 import { runInner, claude, parseResult, usageFields } from './loop.ts';
+import { agentArgs } from './agent.ts';
 import { runFast } from './sensors.ts';
 import { markDocsTask, DOC_FILES } from './docs.ts';
 import { classify } from './tiers.ts';
@@ -31,7 +32,6 @@ import { isTestCommand } from './lib/testcmd.ts';
 const bashCommand = (input: unknown): string => { if (input && typeof input === 'object') return String((input as any).command ?? ''); try { return String(JSON.parse(String(input)).command ?? input); } catch { const m = /"command"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(String(input ?? '')); return m ? m[1] : String(input ?? ''); } };
 
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..'), CLI = join(PLUGIN, 'src/cli.ts');
-const authorTools = 'Read,Write,Edit,Glob,Grep,Bash';
 export interface Result { ok: boolean; stage: string; msg: string; report?: string }
 
 /** The design author's instructions; exported so the read scope is testable. */
@@ -96,8 +96,8 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
     requestHuman(cwd, cfg, { gate, head: gate === 'pr' ? git(cwd, ['rev-parse', branch]).stdout.trim() : undefined, subject: 'daylight run ' + run + ' needs you at ' + stage + ': ' + msg.split('\n')[0].slice(0, 120), evidence, command: how });
     return stop(stage, msg);
   };
-  const ask = async (phase: string, model: string, effort: string, prompt: string, tools = authorTools) => {
-    const r = await claude(['-p', prompt, '--model', model, '--effort', effort, '--plugin-dir', PLUGIN, '--output-format', 'json', '--allowedTools', tools], cwd, { DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_RUN: run });
+  const ask = async (role: 'design' | 'plan' | 'approver', phase: string, model: string, effort: string, prompt: string) => {
+    const r = await claude(agentArgs(role, prompt, cfg, { model, effort }), cwd, { DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_RUN: run });
     const p = parseResult(r.stdout); append(f, { kind: 'x_usage', phase, model, ...usageFields(p.usage, p.cost) }); return p.text;
   };
   if (o.agents) { cfg.gates.design.approver = 'agent'; cfg.gates.pr.approver = 'agent'; }
@@ -142,8 +142,8 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
     let feedback = prior.status === 'rejected' && lastHuman?.source === 'human' ? 'A human reviewer rejected the previous design: ' + (prior.feedback ?? '') : '';
     for (let rev = 0; rev < cfg.retries.design; rev++) {
       const brown = existsSync(join(cwd, '.daylight/ingest/conventions.md'));
-      await ask('design', cfg.models.design, cfg.effort.design,
-        designPrompt({ skill: join(PLUGIN, 'skills/design/SKILL.md'), prd: arg, dir, brown, feedback }, CLI), authorTools + ',WebFetch,WebSearch');
+      await ask('design', 'design', cfg.models.design, cfg.effort.design,
+        designPrompt({ skill: join(PLUGIN, 'skills/design/SKILL.md'), prd: arg, dir, brown, feedback }, CLI));
       const l = cmd(['design', 'lint', '--dir', dir, '--prd', arg]);
       if (l.status !== 0) { feedback = l.stderr; continue; }
       request(cwd, 'design');
@@ -168,8 +168,8 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
   else if (!planDone) await ph('plan', async () => {
     let err = '';
     for (let i = 0; i < 3; i++) {
-      await ask('plan', cfg.models.triage, cfg.effort.generator_default,
-        plannerPrompt(join(dir, 'spec.md'), CLI, err), 'Read,Write,Edit,Glob,Grep,Bash');
+      await ask('plan', 'plan', cfg.models.triage, cfg.effort.generator_default,
+        plannerPrompt(join(dir, 'spec.md'), CLI, err));
       const c = cmd(['plan', 'check', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')]);
       if (c.status === 0) { const l = cmd(['plan', 'lint', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')]); if (l.status === 0) return; append(f, { kind: 'x_plan_lint', phase: 'plan', errors: l.stderr.slice(0, 400) }); err = l.stderr; } else err = c.stderr;
     }
@@ -268,7 +268,7 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
     } else if (tier !== 'high') {
       decide(cwd, 'pr', { decision: 'approve', source: 'agent', feedback: '', scores: {}, dir, cap: cfg.retries.design, model: 'deterministic', head });
     } else await ph('gate2', async () => {
-      const text = await ask('gate2', cfg.models.approver, 'high', 'Apply the pr-rubric skill (' + join(PLUGIN, 'skills/pr-rubric/SKILL.md') + ') to this PR. Body: .daylight/pr-body.md. Diff stat:\n' + git(cwd, ['diff', '--stat', o.base + '...HEAD']).stdout + '\nReply ONLY JSON {"decision":"approve|reject","scores":{},"feedback":""}', 'Read,Grep,Glob');
+      const text = await ask('approver', 'gate2', cfg.models.approver, 'high', 'Apply the pr-rubric skill (' + join(PLUGIN, 'skills/pr-rubric/SKILL.md') + ') to this PR. Body: .daylight/pr-body.md. Diff stat:\n' + git(cwd, ['diff', '--stat', o.base + '...HEAD']).stdout + '\nReply ONLY JSON {"decision":"approve|reject","scores":{},"feedback":""}');
       try { d = extractJson(text); } catch { /* keep reject */ }
       decide(cwd, 'pr', { decision: d.decision, source: 'agent', feedback: d.feedback, scores: d.scores, dir, cap: cfg.retries.design, model: cfg.models.approver, head });
     });

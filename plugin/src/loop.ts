@@ -15,6 +15,7 @@ import { verifyDelivery } from './delivery.ts';
 import { tddInstruction, generatorContract, evaluatorPrompt } from './context.ts';
 import { propertyWeakened } from './guard.ts';
 import { docsInstruction } from './docs.ts';
+import { agentArgs, agentFailure } from './agent.ts';
 
 const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..');
 export interface Sensor { ok: boolean; messages: string }
@@ -60,10 +61,12 @@ export async function runTask(cwd: string, t: Task, cfg: any, opts: Opts = {}): 
       tddInstruction(t, join(PLUGIN, 'src/cli.ts'), cfg.sensors.commands.tests ?? 'npm test', mode) + (t.docs ? docsInstruction() : '') + (t.feedback ? '\n\n## Review findings to fix\n' + t.feedback : '') + (n > 1 ? '\n\n## Changes so far\n' + git(wt.path, ['diff', '--stat', wt.base, 'HEAD']).stdout.trim().split('\n').slice(-40).join('\n') + '\nInspect them with: git diff ' + wt.base + ' (your worktree already holds them; read only the parts the feedback below concerns)' : '') + (n > 1 || feedback ? '\n\n## Cited feedback to fix\n' + feedback : '');
     append(file, { kind: 'x_context', phase, task: t.id, attempt: n, role: 'generator', tokens: Math.ceil(prompt.length / 4), chars: prompt.length, budget: cfg.context.budget_tokens, over_budget: Math.ceil(prompt.length / 4) > cfg.context.budget_tokens });
     append(file, { kind: 'x_dispatch', phase, task: t.id, attempt: n, role: 'generator', model: cfg.models.generator, effort });
-    const g = await claude(['-p', prompt, '--agent', 'daylight:generator', '--model', cfg.models.generator, '--effort', effort, '--plugin-dir', PLUGIN, '--output-format', 'json', '--allowedTools', 'Read,Write,Edit,Bash,Grep,Glob'], wt.path, { DAYLIGHT_ROLE: 'generator', DAYLIGHT_RUN: process.env.DAYLIGHT_RUN ?? '', DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_ATTEMPT: String(n) });
+    const g = await claude(agentArgs('generator', prompt, cfg, { agent: 'daylight:generator', model: cfg.models.generator, effort }), wt.path, { DAYLIGHT_ROLE: 'generator', DAYLIGHT_RUN: process.env.DAYLIGHT_RUN ?? '', DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_ATTEMPT: String(n) });
     const gr = parseResult(g.stdout);
     append(file, { kind: 'x_usage', phase, task: t.id, role: 'generator', model: cfg.models.generator, ...usageFields(gr.usage, gr.cost) });
     git(wt.path, ['add', '-A']); git(wt.path, ['commit', '-q', '-m', 'daylight: ' + t.id + ' attempt ' + n]);
+    const gf = agentFailure(g); // any other generator error still leaves partial work to grade
+    if (gf?.kind === 'budget') { fail = { cls: 'harness', reason: 'generator ' + gf.detail }; break; }
     diff = git(wt.path, ['diff', wt.base, 'HEAD']).stdout.slice(0, 20000);
     const computational: string[] = [];
     const changed = git(wt.path, ['diff', '--name-only', git(wt.path, ['merge-base', wt.base, 'HEAD']).stdout.trim() || wt.base, 'HEAD']).stdout.split('\n').filter(Boolean);
@@ -98,11 +101,11 @@ export async function runTask(cwd: string, t: Task, cfg: any, opts: Opts = {}): 
     const ep = evaluatorPrompt({ task: t, acText, editable, diff, rubric, extra: (opts.evaluatorExtra ? await opts.evaluatorExtra(wt.path, t) : '') + (t.feedback ? '\nFindings this task must fix:\n' + t.feedback : '') });
     const eEffort = n >= 3 ? 'high' : cfg.effort.evaluator;
     append(file, { kind: 'x_dispatch', phase, task: t.id, attempt: n, role: 'evaluator', model: cfg.models.evaluator, effort: eEffort });
-    const evalArgs = (m: string) => ['-p', ep, '--agent', 'daylight:evaluator', '--model', m, '--effort', eEffort, '--plugin-dir', PLUGIN, '--output-format', 'json', '--allowedTools', 'Read,Grep,Glob'];
+    const evalArgs = (m: string) => agentArgs('evaluator', ep, cfg, { agent: 'daylight:evaluator', model: m, effort: eEffort });
     const evaluate = async () => {
       let evalModel = cfg.models.evaluator, degraded = false;
       let e = await claude(evalArgs(evalModel), wt.path, { DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_RUN: process.env.DAYLIGHT_RUN ?? '' });
-      if ((e.code !== 0 || /usage limit|rate limit|overloaded|unavailable/i.test(e.stdout + e.stderr)) && cfg.models.evaluator_fallback !== evalModel) {
+      if (agentFailure(e)?.kind !== 'budget' && (e.code !== 0 || /usage limit|rate limit|overloaded|unavailable/i.test(e.stdout + e.stderr)) && cfg.models.evaluator_fallback !== evalModel) {
         degraded = true; // ADR-016: loud, bounded fallback; never silent
         append(file, { kind: 'degraded_evaluator', phase, task: t.id, from: evalModel, to: cfg.models.evaluator_fallback, reason: (e.stderr || e.stdout).slice(0, 120) });
         mkdirSync(join(cwd, '.daylight/state'), { recursive: true }); writeFileSync(join(cwd, '.daylight/state/degraded'), 'task ' + t.id + ' graded by ' + cfg.models.evaluator_fallback + '\n');
@@ -112,14 +115,16 @@ export async function runTask(cwd: string, t: Task, cfg: any, opts: Opts = {}): 
       append(file, { kind: 'x_usage', phase, task: t.id, role: 'evaluator', model: evalModel, ...usageFields(er.usage, er.cost) });
       let v: any;
       try { v = normalize(extractJson(er.text)); } catch (err) { v = { effective: 'inconclusive', criteria: [], feedback: String((err as Error).message), unparseable: true }; }
-      return { v, evalModel, degraded };
+      const ef = agentFailure(e);
+      return { v, evalModel, degraded, over: ef?.kind === 'budget' ? ef.detail : undefined };
     };
-    let { v, evalModel, degraded } = await evaluate();
-    if (v.unparseable) { // re-ask once on an unparseable reply; an evaluator that still cannot answer is a failure, never a silent pass
+    let { v, evalModel, degraded, over } = await evaluate();
+    if (v.unparseable && !over) { // re-ask once on an unparseable reply; an evaluator that still cannot answer is a failure, never a silent pass
       append(file, { kind: 'x_evaluator_reask', phase, task: t.id, attempt: n, reason: v.feedback });
-      ({ v, evalModel, degraded } = await evaluate());
+      ({ v, evalModel, degraded, over } = await evaluate());
       if (v.unparseable) v = { ...v, effective: 'fail', feedback: 'the evaluator returned no usable verdict twice: ' + v.feedback, harness: true };
     }
+    if (over) { fail = { cls: 'harness', reason: 'evaluator ' + over }; break; }
     const effective = computational.length ? 'fail' : v.effective; // ADR-002: computational failures are never overridden
     append(file, { kind: 'verdict', phase, role: 'evaluator', task: t.id, attempt: n, verdict: effective, evaluator_verdict: v.effective, model: evalModel, degraded, citations: v.citations ?? [], computational });
     if (effective !== 'fail') { clearEscalation(cwd, t.id); append(file, { kind: 'x_task_end', phase, task: t.id, status: 'passed', attempts: n }); return 'passed'; }

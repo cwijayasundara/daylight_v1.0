@@ -9,6 +9,7 @@ import { claude, parseResult, usageFields } from './loop.ts';
 import { git } from './worktree.ts';
 import { globRe } from './tiers.ts';
 import { append, auditFile } from './lib/events.ts';
+import { agentArgs } from './agent.ts';
 
 const CM = ['CLAUDE_CODE', 'EXPERIMENTAL', 'CODE_MODE'].join('_');
 interface Proposal { path: string; action: 'append' | 'replace'; content?: string; find?: string; replace?: string; evidence?: string[]; expected_effect?: string; revert?: string }
@@ -19,7 +20,7 @@ export async function dreamRun(cwd: string, cfg: any, o: { repo: string; targetD
   if (!lessons.length) return { msg: 'no lessons yet: nothing to consolidate' };
   const prompt = 'You consolidate lessons from Daylight runs into proposed edits to the harness. Allowed paths (relative to the plugin): ' + cfg.dream.allowlist.join(', ') + '.\nLessons:\n' + JSON.stringify(lessons).slice(0, 20000) +
     '\nReply ONLY JSON {"proposals":[{"path","action":"append|replace","content"|"find"+"replace","evidence":["event ids"],"expected_effect":"..","revert":".."}]}. Every proposal must cite event ids as evidence.';
-  const r = await claude(['-p', prompt, '--model', cfg.models.dream, '--effort', cfg.effort.design, '--output-format', 'json'], cwd);
+  const r = await claude(agentArgs('dream', prompt, cfg, { model: cfg.models.dream, effort: cfg.effort.design }), cwd);
   const pr = parseResult(r.stdout), f = auditFile(cwd);
   append(f, { kind: 'x_usage', phase: 'dream', model: cfg.models.dream, ...usageFields(pr.usage, pr.cost) });
   let all: Proposal[] = [];

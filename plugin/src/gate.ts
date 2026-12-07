@@ -1,16 +1,15 @@
 // Reuses: claude -p (agent approver) with a rubric skill; brainstorming's reject loop. Glue: state machine, hashes, escalation.
 import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ARTEFACTS } from './design.ts';
 import { load, save, type GateState } from './state.ts';
 import { append, auditFile } from './lib/events.ts';
 import { gatePolicy } from './tiers.ts';
 import { extractJson } from './lib/json.ts';
+import { agentArgs } from './agent.ts';
 
-const PLUGIN = join(dirname(fileURLToPath(import.meta.url)), '..');
 const hashes = (dir: string) => Object.fromEntries(ARTEFACTS.map((f) => [f, createHash('sha256').update(existsSync(join(dir, f)) ? readFileSync(join(dir, f)) : '').digest('hex')]));
 const get = (cwd: string, g: string): GateState => load(cwd).gates[g] ?? { status: 'pending', revision: 0, rejections: 0 };
 const put = (cwd: string, g: string, v: GateState) => { const s = load(cwd); s.gates[g] = v; save(cwd, s); };
@@ -51,7 +50,7 @@ export function agentDecide(cwd: string, g: string, dir: string, cfg: any): stri
   const rubric = cfg.gates[g === 'design' ? 'design' : 'pr'].rubric;
   const model = cfg.models.approver;
   const prompt = 'Apply the skill ' + rubric + ' to the artefacts in ' + dir + ' (' + ARTEFACTS.join(', ') + '). Reply with ONLY JSON: {"decision":"approve|reject","scores":{"<criterion>":1-5},"feedback":"<text>"}';
-  const r = spawnSync(process.env.DAYLIGHT_CLAUDE || 'claude', ['-p', prompt, '--model', model, '--plugin-dir', PLUGIN, '--output-format', 'json', '--allowedTools', 'Read'], { cwd, encoding: 'utf8' });
+  const r = spawnSync(process.env.DAYLIGHT_CLAUDE || 'claude', agentArgs('gate', prompt, cfg, { model }), { cwd, encoding: 'utf8' });
   if (r.status !== 0) return 'agent approver failed: ' + r.stderr;
   let out: any;
   try {
