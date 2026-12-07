@@ -20,10 +20,10 @@ const contract = (d: string, o: Record<string, unknown> = {}) => ({
   task: { id: 't1', paths: ['src/'] }, base: sh(d, 'git rev-parse HEAD').stdout.trim(), editable: ['src/'], attempt: 1,
   sensors: sensors(), guard: { protected_paths: [], property_globs: [] }, blocks: 2, ...o,
 });
-function stop(d: string, env: Record<string, string | undefined>) {
+function stop(d: string, env: Record<string, string | undefined>, payloadCwd = d) {
   const e = { ...process.env, DAYLIGHT_RUN: 'r1', ...env } as Record<string, string>;
   for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
-  const r = spawnSync('node', [join(PLUGIN, 'src/stopcheck.ts')], { cwd: d, input: JSON.stringify({ cwd: d, hook_event_name: 'Stop' }), encoding: 'utf8', env: e });
+  const r = spawnSync('node', [join(PLUGIN, 'src/stopcheck.ts')], { cwd: d, input: JSON.stringify({ cwd: payloadCwd, hook_event_name: 'Stop' }), encoding: 'utf8', env: e });
   return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
 }
 const setup = () => { const d = repo({ 'src/a.ts': 'ok\n' }); return { d, root: tmp() }; };
@@ -101,6 +101,23 @@ test('stopcheck: autofix runs before the checks, so a fixable lint marker does n
   assert.equal(readFileSync(join(d, 'src/a.ts'), 'utf8'), '\n');
   const a = readEvents(join(root, '.daylight/audit/r1.jsonl')).filter((e) => e.kind === 'x_autofix');
   assert.deepEqual(a.map((e) => [e.phase, e.task, e.attempt]), [['stop', 't1', 1]]);
+});
+
+test('stopcheck: files a sensor writes are not the generator\'s scope violation', () => {
+  const { d, root } = setup();
+  const c = contract(d, { sensors: sensors({ commands: { lint: 'touch lint-report.log' } }) });
+  const r = stop(d, gen(d, root, c));
+  assert.equal(r.code, 0, r.err); assert.equal(r.out, '', 'the report the lint sensor wrote is not blocked as out of scope');
+  sh(d, 'rm lint-report.log'); put(d, 'other/x.ts', 'x\n');
+  const j = JSON.parse(stop(d, gen(d, root, c)).out);
+  assert.match(j.reason, /other\/x\.ts/); assert.doesNotMatch(j.reason, /lint-report\.log/);
+});
+
+test('stopcheck: the worktree root comes from git, not from the payload cwd', () => {
+  const { d, root } = setup(); put(d, 'src/a.ts', 'BADLINT\n');
+  const r = stop(d, gen(d, root, contract(d)), join(d, 'src'));
+  assert.equal(r.code, 0, r.err);
+  assert.match(JSON.parse(r.out || '{}').reason ?? '', /BADLINT/, 'the session had cd-ed into src/');
 });
 
 test('stopcheck: registered as a Stop hook', () => {
