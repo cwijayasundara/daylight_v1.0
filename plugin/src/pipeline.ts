@@ -303,7 +303,7 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
       }
       if (c.state !== 'green' && c.state !== 'skipped') return stopHuman('ci', 'CI ' + c.state + ' on ' + head.slice(0, 7) + ': ' + c.detail, 'escalation', evidence);
       if (c.state === 'skipped') { const u = cmd(['pr', 'update', '--branch', branch]); if (u.status !== 0) return stop('pr', u.stderr); } // the body now says there is no CI
-    }
+    } else append(f, { kind: 'x_ci', phase: 'ci', state: 'skipped', head, detail: 'no remote' }); // spec 4: no remote, nothing to wait for; audited
     let d: any = { decision: 'reject', feedback: 'unparseable approver output' };
     // ADR-022: Gate 2 is deterministic over the evidence; the Opus approver is consulted only for the high tier
     const ev = gate2Evidence();

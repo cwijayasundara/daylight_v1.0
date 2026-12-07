@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { events } from './helpers.ts';
-import { remoteFixture, sh } from './pipelinelib.ts';
+import { fixture, remoteFixture, sh } from './pipelinelib.ts';
 
 const ci = (d: string) => events(d, 'e1').filter((e) => e.kind === 'x_ci');
 const states = (d: string) => ci(d).map((e) => e.state);
@@ -67,4 +67,51 @@ test('a CI fix does not use up a review fix round', () => {
   const g = remoteFixture(['red', 'red', 'green'], (y) => y.replace('ci: {', 'ci: { max_rounds: 3,')); const r2 = g.run([], 'e1', { STUB_FINDING: '1' });
   assert.equal(r2.res.stage, 'done', show(r2));
   assert.deepEqual(states(g.d), ['red', 'red', 'green', 'green']);
+});
+
+const stopsAtCi = (f: ReturnType<typeof remoteFixture>, r: any, state: string) => {
+  assert.equal(r.res.stage, 'ci', show(r));
+  assert.equal(ci(f.d).at(-1).state, state);
+  assert.match(readFileSync(join(f.d, '.daylight/gate-request.md'), 'utf8'), /Gate: escalation/);
+  assert.ok(!events(f.d, 'e1').some((e) => e.kind === 'x_gate2_eval'), 'Gate 2 never runs');
+  assert.equal(f.count('generator:fix'), 0, 'no fix task');
+};
+
+test('no checks although a workflow runs on pull requests: the run stops at ci (missing)', () => {
+  const f = remoteFixture(['none']);
+  sh(f.d, 'mkdir -p .github/workflows && printf "on: pull_request\\njobs: {}\\n" > .github/workflows/ci.yml && git add -A && git -c user.name=t -c user.email=t@t commit -qm ci && git push -q origin main');
+  stopsAtCi(f, f.run(), 'missing');
+});
+
+test('checks still running at ci.timeout_s: the run stops at ci (timeout)', () => {
+  const f = remoteFixture(['pending'], (y) => y.replace('ci: {', 'ci: { timeout_s: 0,'));
+  stopsAtCi(f, f.run(), 'timeout');
+});
+
+test('checks unreadable three times: the run stops at ci (error)', () => {
+  const f = remoteFixture(['error']);
+  stopsAtCi(f, f.run(), 'error');
+  assert.equal(f.ghLog().split('\n').filter((l) => l.startsWith('pr view daylight/run-e1 --json headRefOid')).length, 3);
+});
+
+test('red, red, then resume with no change: the cap survives the resume and the run stops at ci again', () => {
+  const f = remoteFixture(['red', 'red']);
+  assert.equal(f.run().res.stage, 'ci');
+  const fixes = f.count('generator:fix'), head = rev(f.d, 'HEAD');
+  const r = f.run(['--resume']);
+  assert.equal(r.res.stage, 'ci', show(r));
+  assert.deepEqual(states(f.d), ['red', 'red', 'red']);
+  assert.equal(ci(f.d)[2].head, head);
+  assert.equal(f.count('generator:fix'), fixes, 'no fix task: the red count is still at the cap');
+  assert.match(r.res.msg, /3 red results/);
+});
+
+test('no git remote: the CI step is skipped and audited, and the PR body claims nothing about CI', () => {
+  const f = fixture(); const r = f.run();
+  assert.equal(r.res.stage, 'done', show(r));
+  assert.deepEqual(ci(f.d).map((e) => [e.state, e.detail]), [['skipped', 'no remote']]);
+  assert.doesNotMatch(readFileSync(join(f.d, '.daylight/pr-body.md'), 'utf8'), /CI: no checks configured/);
+  const u = f.dl(['pr', 'update', '--branch', 'daylight/run-e1', '--local']); // a body rebuilt after the skip
+  assert.equal(u.code, 0, u.err);
+  assert.doesNotMatch(readFileSync(join(f.d, '.daylight/pr-body.md'), 'utf8'), /CI: no checks configured/);
 });

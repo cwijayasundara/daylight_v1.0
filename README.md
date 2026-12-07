@@ -182,7 +182,7 @@ When the repo has a git remote, each PR create or update is followed by a wait f
 
 Green means every check on the head passed, every GitHub Actions run for the head has completed successfully, and that was read twice in a row; checks still registering read as pending. "A workflow runs on pushes or pull requests" counts only triggers that fire for the run branch: a `push` trigger whose `branches` or `branches-ignore` filter excludes `daylight/run-*`, or that only lists tags, does not count. A `paths` filter is not judged, so such a workflow still counts. `ci.poll_s` below 1 second is raised to 1 second.
 
-The merge itself (also from `daylight approve pr`) refuses unless the checks are green for the head, or there are none and no such workflow. There is no override: to merge a red PR, do it on GitHub. Without a remote there is no CI step.
+The merge itself (also from `daylight approve pr`) refuses unless the checks are green for the head, or there are none and no such workflow. There is no override: to merge a red PR, do it on GitHub. Without a git remote the CI step is skipped and recorded in the audit log (`x_ci` state `skipped`, detail `no remote`); the PR body then says nothing about CI.
 
 `.github/workflows/**` is always a protected path, whatever `daylight.yaml` says: the generator cannot change a workflow to make it pass.
 
