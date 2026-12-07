@@ -9,7 +9,7 @@ import { claude, parseResult, usageFields } from './loop.ts';
 import { git } from './worktree.ts';
 import { globRe } from './tiers.ts';
 import { append, auditFile } from './lib/events.ts';
-import { agentArgs } from './agent.ts';
+import { agentArgs, overBudget } from './agent.ts';
 
 const CM = ['CLAUDE_CODE', 'EXPERIMENTAL', 'CODE_MODE'].join('_');
 interface Proposal { path: string; action: 'append' | 'replace'; content?: string; find?: string; replace?: string; evidence?: string[]; expected_effect?: string; revert?: string }
@@ -23,6 +23,8 @@ export async function dreamRun(cwd: string, cfg: any, o: { repo: string; targetD
   const r = await claude(agentArgs('dream', prompt, cfg, { model: cfg.models.dream, effort: cfg.effort.design }), cwd);
   const pr = parseResult(r.stdout), f = auditFile(cwd);
   append(f, { kind: 'x_usage', phase: 'dream', model: cfg.models.dream, ...usageFields(pr.usage, pr.cost) });
+  const over = overBudget(r);
+  if (over) return { msg: 'dream stopped: ' + over, failed: true };
   let all: Proposal[] = [];
   try { all = JSON.parse(pr.text.replace(/^```(?:json)?\n?|```$/g, '')).proposals ?? []; } catch { return { msg: 'dream output was not valid JSON; nothing proposed' }; }
   const kept: Proposal[] = [];

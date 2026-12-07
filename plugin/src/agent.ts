@@ -23,6 +23,10 @@ export function agentArgs(role: Role, prompt: string, cfg: any, o: { model?: str
     '--max-budget-usd', String(cfg.agents.max_budget_usd[role])];
 }
 
+export const BUDGET_EXIT = 2; // `daylight judge` exits with this so the pipeline can tell a spent budget from a veto
+/** The detail when the call hit its budget, else undefined. */
+export const overBudget = (r: { code: number; stdout: string }): string | undefined => { const f = agentFailure(r); return f?.kind === 'budget' ? f.detail : undefined; };
+
 /** Why a call failed, or null. 'budget' means the call hit --max-budget-usd: another identical call would hit it again. */
 export function agentFailure(r: { code: number; stdout: string }): { kind: 'budget' | 'error'; detail: string } | null {
   let j: any;

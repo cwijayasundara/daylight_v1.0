@@ -20,7 +20,7 @@ import { load, resetGates } from './state.ts';
 import { requestHuman } from './notify.ts';
 import { loadPlan, isFastPath, fastPlan } from './plan.ts';
 import { runInner, claude, parseResult, usageFields } from './loop.ts';
-import { agentArgs } from './agent.ts';
+import { agentArgs, overBudget, BUDGET_EXIT } from './agent.ts';
 import { runFast } from './sensors.ts';
 import { markDocsTask, DOC_FILES } from './docs.ts';
 import { classify } from './tiers.ts';
@@ -98,8 +98,10 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
   };
   const ask = async (role: 'design' | 'plan' | 'approver', phase: string, model: string, effort: string, prompt: string) => {
     const r = await claude(agentArgs(role, prompt, cfg, { model, effort }), cwd, { DAYLIGHT_AUDIT_ROOT: cwd, DAYLIGHT_RUN: run });
-    const p = parseResult(r.stdout); append(f, { kind: 'x_usage', phase, model, ...usageFields(p.usage, p.cost) }); return p.text;
+    const p = parseResult(r.stdout); append(f, { kind: 'x_usage', phase, model, ...usageFields(p.usage, p.cost) }); return { text: p.text, over: overBudget(r) };
   };
+  /** A call that spent its budget stops the run for a person: the same call would spend it again. */
+  const stopBudget = (stage: string, role: string, over: string) => stopHuman(stage, role + ' call stopped: ' + over, 'escalation', ['.daylight/audit/' + run + '.jsonl']);
   if (o.agents) { cfg.gates.design.approver = 'agent'; cfg.gates.pr.approver = 'agent'; }
   const wi = normalize(arg);
   const prdErr = prdCheck(readFileSync(arg, 'utf8')); if (prdErr.length) return stop('triage', prdErr.join('; '));
@@ -142,8 +144,9 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
     let feedback = prior.status === 'rejected' && lastHuman?.source === 'human' ? 'A human reviewer rejected the previous design: ' + (prior.feedback ?? '') : '';
     for (let rev = 0; rev < cfg.retries.design; rev++) {
       const brown = existsSync(join(cwd, '.daylight/ingest/conventions.md'));
-      await ask('design', 'design', cfg.models.design, cfg.effort.design,
+      const a = await ask('design', 'design', cfg.models.design, cfg.effort.design,
         designPrompt({ skill: join(PLUGIN, 'skills/design/SKILL.md'), prd: arg, dir, brown, feedback }, CLI));
+      if (a.over) return stopBudget('design', 'design', a.over);
       const l = cmd(['design', 'lint', '--dir', dir, '--prd', arg]);
       if (l.status !== 0) { feedback = l.stderr; continue; }
       request(cwd, 'design');
@@ -165,15 +168,20 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
   const planDone = !!rs.phases.plan && existsSync(join(cwd, '.daylight/plan.json'));
   if (!planDone && o.planFrom) { mkdirSync(join(cwd, '.daylight'), { recursive: true }); copyFileSync(o.planFrom, join(cwd, '.daylight/plan.json')); }
   else if (!planDone && fast) { mkdirSync(join(cwd, '.daylight'), { recursive: true }); writeFileSync(join(cwd, '.daylight/plan.json'), JSON.stringify(fastPlan(readFileSync(join(dir, 'spec.md'), 'utf8'), wi.title), null, 2)); }
-  else if (!planDone) await ph('plan', async () => {
-    let err = '';
-    for (let i = 0; i < 3; i++) {
-      await ask('plan', 'plan', cfg.models.triage, cfg.effort.generator_default,
-        plannerPrompt(join(dir, 'spec.md'), CLI, err));
-      const c = cmd(['plan', 'check', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')]);
-      if (c.status === 0) { const l = cmd(['plan', 'lint', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')]); if (l.status === 0) return; append(f, { kind: 'x_plan_lint', phase: 'plan', errors: l.stderr.slice(0, 400) }); err = l.stderr; } else err = c.stderr;
-    }
-  });
+  else if (!planDone) {
+    const stopped = await ph('plan', async (): Promise<Result | undefined> => {
+      let err = '';
+      for (let i = 0; i < 3; i++) {
+        const a = await ask('plan', 'plan', cfg.models.triage, cfg.effort.generator_default,
+          plannerPrompt(join(dir, 'spec.md'), CLI, err));
+        if (a.over) return stopBudget('plan', 'plan', a.over);
+        const c = cmd(['plan', 'check', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')]);
+        if (c.status === 0) { const l = cmd(['plan', 'lint', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')]); if (l.status === 0) return; append(f, { kind: 'x_plan_lint', phase: 'plan', errors: l.stderr.slice(0, 400) }); err = l.stderr; } else err = c.stderr;
+      }
+      return undefined;
+    });
+    if (stopped) return stopped;
+  }
   if (!existsSync(join(cwd, '.daylight/plan.json'))) return stop('plan', 'no plan produced');
   if (!planDone && !fast) { const fin = [cmd(['plan', 'check', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')]), cmd(['plan', 'lint', '--spec', join(dir, 'spec.md'), '--plan', join(cwd, '.daylight/plan.json')])].find((c) => c.status !== 0); if (fin) return stop('plan', 'the plan still fails its checks after 3 attempts:\n' + fin.stderr); }
   if (rs.gate1Feedback && !rs.gate1Applied) { // the human's Gate 1 notes reach every task, once
@@ -192,7 +200,7 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
 
   const remote = git(cwd, ['remote']).stdout.trim() !== '';
   const planFile = join(cwd, '.daylight/plan.json');
-  const checks = async (): Promise<Result | null> => {
+  const checks = async (): Promise<(Result & { final?: boolean }) | null> => {
     const noteFail = (r: Result | null) => { if (r) append(f, { kind: 'x_check', phase: r.stage, stage: r.stage, ok: false, msg: r.msg.slice(0, 400) }); return r; };
     const gate = await ph('sensors', () => { const r = runFast(cwd, cfg, undefined, { docs, cacheRoot: cwd }); return { ok: r.ok, msg: r.results.flatMap((x) => x.messages).join('\n') }; });
     if (!gate.ok) return noteFail({ ok: false, stage: 'sensors', msg: gate.msg });
@@ -203,6 +211,7 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
       ph('judge', () => cmdAsync(['judge', '--spec', join(dir, 'spec.md'), '--task', 'run', '--base', o.base])),
       ph('review', () => Promise.all(['code-review', 'security-review'].map((k) => cmdAsync(['review', 'capture', '--kind', k, '--target', branch])))),
     ]);
+    if (j.status === BUDGET_EXIT) return { ...noteFail({ ok: false, stage: 'judge', msg: 'judge call stopped: ' + j.stderr.trim() })!, final: true }; // no re-judge, no fix task
     if (j.status !== 0) return noteFail({ ok: false, stage: 'judge', msg: j.stdout });
     return null;
   };
@@ -248,7 +257,7 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
   }
   for (let round = 0; !humanDone && round <= rounds; round++) {
     const bad = await checks();
-    if (bad) { if (bad.stage === 'scope' || round === rounds) return stopHuman(bad.stage, bad.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']); if (!(await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg, 'checks'))) return stopHuman('fix', 'fix task not passed', 'escalation', ['.daylight/audit/' + run + '.jsonl']); continue; }
+    if (bad) { if (bad.stage === 'scope' || bad.final || round === rounds) return stopHuman(bad.stage, bad.msg, 'escalation', ['.daylight/audit/' + run + '.jsonl']); if (!(await fixTask(round + 1, bad.stage + ' failed:\n' + bad.msg, 'checks'))) return stopHuman('fix', 'fix task not passed', 'escalation', ['.daylight/audit/' + run + '.jsonl']); continue; }
     const changed = git(cwd, ['diff', '--name-only', o.base + '...HEAD']).stdout.split('\n').filter(Boolean);
     tier = classify(changed, '', cfg).tier ?? 'low';
     append(f, { kind: 'x_tier', phase: 'pr', tier, changed: changed.length });
@@ -267,11 +276,16 @@ async function runPipelineLocked(cwd: string, arg: string, cfg: any, o: RunOpts)
       decide(cwd, 'pr', { decision: 'reject', source: 'agent', feedback: d.feedback, dir, cap: cfg.retries.design, model: 'deterministic', head });
     } else if (tier !== 'high') {
       decide(cwd, 'pr', { decision: 'approve', source: 'agent', feedback: '', scores: {}, dir, cap: cfg.retries.design, model: 'deterministic', head });
-    } else await ph('gate2', async () => {
-      const text = await ask('approver', 'gate2', cfg.models.approver, 'high', 'Apply the pr-rubric skill (' + join(PLUGIN, 'skills/pr-rubric/SKILL.md') + ') to this PR. Body: .daylight/pr-body.md. Diff stat:\n' + git(cwd, ['diff', '--stat', o.base + '...HEAD']).stdout + '\nReply ONLY JSON {"decision":"approve|reject","scores":{},"feedback":""}');
-      try { d = extractJson(text); } catch { /* keep reject */ }
-      decide(cwd, 'pr', { decision: d.decision, source: 'agent', feedback: d.feedback, scores: d.scores, dir, cap: cfg.retries.design, model: cfg.models.approver, head });
-    });
+    } else {
+      const stopped = await ph('gate2', async (): Promise<Result | undefined> => {
+        const a = await ask('approver', 'gate2', cfg.models.approver, 'high', 'Apply the pr-rubric skill (' + join(PLUGIN, 'skills/pr-rubric/SKILL.md') + ') to this PR. Body: .daylight/pr-body.md. Diff stat:\n' + git(cwd, ['diff', '--stat', o.base + '...HEAD']).stdout + '\nReply ONLY JSON {"decision":"approve|reject","scores":{},"feedback":""}');
+        if (a.over) return stopBudget('gate2', 'approver', a.over);
+        try { d = extractJson(a.text); } catch { /* keep reject */ }
+        decide(cwd, 'pr', { decision: d.decision, source: 'agent', feedback: d.feedback, scores: d.scores, dir, cap: cfg.retries.design, model: cfg.models.approver, head });
+        return undefined;
+      });
+      if (stopped) return stopped;
+    }
     const st = load(cwd).gates.pr.status;
     if (st === 'escalated') return stopHuman('gate2', 'Gate 2 escalated to a human after repeated rejections', 'pr', ['.daylight/pr-body.md', '.daylight/trace.json', '.daylight/reviews/']);
     if (st === 'approved') break;

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, chmodSync } from 'node:fs';
+import { readFileSync, readdirSync, chmodSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { cli, tmp, put, events, PLUGIN, MIN_YAML } from './helpers.ts';
+import { fixture, STUB } from './pipelinelib.ts';
 import { resolveConfig } from '../src/config.ts';
 import { agentArgs, agentFailure, ROLE_TOOLS, type Role } from '../src/agent.ts';
 
@@ -63,7 +64,7 @@ function runStubbed(generator: string, evaluator: string) {
   put(d, 'daylight.yaml', MIN_YAML + 'retries:\n  task: 2\n');
   spawnSync('bash', ['-c', 'git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm init'], { cwd: d });
   put(d, 'plan.json', JSON.stringify({ tasks: [{ id: 't1', title: 't', acs: ['AC-1'], paths: ['src/'], deps: [], tdd: false }] }));
-  const stub = put(d, '../stub-' + Math.random().toString(36).slice(2), '#!/bin/bash\nif [[ "$*" == *daylight:evaluator* ]]; then\n' + evaluator + '\nelse\n' + generator + '\nfi\n'); chmodSync(stub, 0o755);
+  const stub = put(tmp(), 'claude', '#!/bin/bash\nif [[ "$*" == *daylight:evaluator* ]]; then\n' + evaluator + '\nelse\n' + generator + '\nfi\n'); chmodSync(stub, 0o755);
   cli(['inner', 'run', '--plan', join(d, 'plan.json')], { cwd: d, env: { DAYLIGHT_CLAUDE: stub, DAYLIGHT_RUN: 'r1' } });
   const ev = events(d);
   return { ev, dispatched: ev.filter((e) => e.kind === 'x_dispatch').map((e) => e.role), esc: ev.find((e) => e.kind === 'x_escalation') };
@@ -79,4 +80,65 @@ test('an evaluator over budget escalates without a fallback model, a re-ask or a
   assert.deepEqual(r.dispatched, ['generator', 'evaluator']);
   assert.ok(!r.ev.some((e) => e.kind === 'degraded_evaluator' || e.kind === 'x_evaluator_reask'));
   assert.equal(r.esc?.failure_class, 'harness');
+});
+
+function stubbed(body: string) { const s = put(tmp(), 'claude', '#!/bin/bash\n' + body + '\n'); chmodSync(s, 0o755); return s; }
+
+test('the Gate 1 approver is given the rubric file: it has no Skill tool to load it', () => {
+  const d = tmp(), argv = join(tmp(), 'argv');
+  const stub = stubbed('echo "$@" > ' + argv + '\necho \'{"result":"{\\"decision\\":\\"approve\\",\\"scores\\":{},\\"feedback\\":\\"\\"}"}\'');
+  cli(['gate', 'agent', 'design', '--dir', d], { cwd: d, env: { DAYLIGHT_CLAUDE: stub, DAYLIGHT_RUN: 'r1' } });
+  assert.ok(readFileSync(argv, 'utf8').includes(join(PLUGIN, 'skills/design-rubric/SKILL.md')));
+});
+test('a rubric with no file stops the approver before any model call', () => {
+  const d = tmp(), called = join(tmp(), 'called');
+  put(d, 'daylight.yaml', MIN_YAML.replace('approver: human }', 'approver: agent, rubric: nope }'));
+  const r = cli(['gate', 'agent', 'design', '--dir', d], { cwd: d, env: { DAYLIGHT_CLAUDE: stubbed('touch ' + called), DAYLIGHT_RUN: 'r1' } });
+  assert.notEqual(r.code, 0); assert.match(r.err, /rubric not found/); assert.ok(!existsSync(called));
+});
+test('the design skill asks for nothing an isolated session cannot load', () => {
+  assert.doesNotMatch(readFileSync(join(PLUGIN, 'skills/design/SKILL.md'), 'utf8'), /Use the Superpowers|\bReuses Superpowers/);
+});
+
+/** The shared pipeline stub, with every call matching STUB_OVER (a prompt or argv substring) hitting its budget. */
+function overFixture(patchYaml?: (y: string) => string) {
+  const f = fixture(false, patchYaml);
+  const first = "if (prompt.startsWith('Review the changes in'))";
+  assert.ok(STUB.includes(first));
+  writeFileSync(join(f.aux, 'claude-stub.cjs'), STUB.replace(first, () => "if (process.env.STUB_OVER && a.join(' ').includes(process.env.STUB_OVER)) { log('over'); process.stdout.write(JSON.stringify({ is_error: true, subtype: 'error_max_budget_usd', errors: ['Reached maximum budget'], total_cost_usd: 8 })); process.exit(1); }\nelse " + first));
+  return f;
+}
+for (const [role, marker, stage, calls] of [
+  ['design', 'daylight design skill', 'design', { gate1: 0, plan: 0 }],
+  ['gate approver', 'design-rubric', 'gate1', { design: 1, plan: 0 }],
+  ['plan', 'Write .daylight/plan.json', 'plan', { generator: 0 }],
+  ['judge', 'daylight:judge', 'judge', { generator: 2, gate2: 0 }],
+] as const) {
+  test('a ' + role + ' call over budget stops the run, reports it and is not made again', () => {
+    const f = overFixture(), r = f.run([], 'e1', { STUB_OVER: marker });
+    assert.equal(r.res.stage, stage, JSON.stringify(r.res) + r.err);
+    assert.match(r.res.msg, /budget exceeded/);
+    assert.equal(f.count('over'), 1);
+    for (const [k, n] of Object.entries(calls)) assert.equal(f.count(k), n, k);
+  });
+}
+test('a Gate 2 approver call over budget stops the run without recording a rejection', () => {
+  const f = overFixture((y) => y + 'tiers:\n  rules:\n    - { paths: ["src/**"], tier: high }\n');
+  const r = f.run([], 'e1', { STUB_OVER: 'pr-rubric' });
+  assert.equal(r.res.stage, 'gate2', JSON.stringify(r.res) + r.err);
+  assert.match(r.res.msg, /budget exceeded/);
+  assert.equal(f.count('over'), 1);
+  assert.ok(!events(f.d, 'e1').some((e) => e.kind === 'gate' && e.gate === 'pr' && e.decision === 'reject'));
+});
+test('a wiki summary over budget fails the update after one call', () => {
+  const d = tmp(), log = join(tmp(), 'log');
+  put(d, 'src/a/x.ts', 'export const x = 1;\n'); put(d, 'src/b/y.ts', 'export const y = 1;\n');
+  const r = cli(['wiki', 'update', '--summarize'], { cwd: d, env: { DAYLIGHT_CLAUDE: stubbed('echo call >> ' + log + '\n' + OVER), DAYLIGHT_RUN: 'r1' } });
+  assert.notEqual(r.code, 0); assert.match(r.err, /budget exceeded/);
+  assert.equal(readFileSync(log, 'utf8'), 'call\n');
+});
+test('a dream call over budget is reported as a budget failure', () => {
+  const d = tmp(); put(d, '.daylight/lessons/l1.json', '{"id":"e1"}');
+  const r = cli(['dream', 'run', '--repo', d], { cwd: d, env: { DAYLIGHT_CLAUDE: stubbed(OVER), DAYLIGHT_RUN: 'r1' } });
+  assert.notEqual(r.code, 0); assert.match(r.err, /budget exceeded/);
 });

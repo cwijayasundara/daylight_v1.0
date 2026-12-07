@@ -154,7 +154,7 @@ if (cmd === 'config') {
 } else if (cmd === 'judge') {
   const J = await import('./judge.ts'); const { resolveConfig } = await import('./config.ts');
   const v = await J.judge(process.cwd(), resolveConfig(process.cwd(), { base: opt('base-config') }), { spec: opt('spec')!, task: opt('task'), base: opt('base') });
-  console.log(JSON.stringify(v)); if (v.effective === 'fail') process.exit(1);
+  console.log(JSON.stringify(v)); if (v.over) { console.error(v.over); process.exit((await import('./agent.ts')).BUDGET_EXIT); } if (v.effective === 'fail') process.exit(1);
 } else if (cmd === 'scope' && rest[0] === 'check') {
   const J = await import('./judge.ts'); const e = J.scopeCheck(process.cwd(), opt('plan')!, opt('base') ?? 'main'); if (e.length) fail(e.join('\n')); console.log('ok');
 } else if (cmd === 'recovery' && rest[0] === 'record') {
@@ -191,7 +191,7 @@ if (cmd === 'config') {
   const cwd = process.cwd(), cfg = resolveConfig(cwd);
   if (rest[0] === 'links') { const e = W.links(cwd, cfg); if (e.length) fail(e.join('\n')); console.log('ok'); }
   else if (rest[0] === 'current') { if (!W.current(cwd, cfg, opt('sha')!)) fail('wiki is not current for ' + opt('sha')); console.log('ok'); }
-  else console.log(await W.update(cwd, cfg, { sha: opt('sha'), summarize: flag('summarize') }));
+  else console.log(await W.update(cwd, cfg, { sha: opt('sha'), summarize: flag('summarize') }).catch((e: Error) => fail(e.message)));
 } else if (cmd === 'ingest') {
   const { ingest } = await import('./ingest.ts'); const { resolveConfig } = await import('./config.ts');
   const r = await ingest(process.cwd(), resolveConfig(process.cwd()), { auto: flag('auto'), accept: flag('accept') });
@@ -207,7 +207,7 @@ if (cmd === 'config') {
 } else if (cmd === 'dream') {
   const D = await import('./dream.ts'); const { resolveConfig } = await import('./config.ts'); const cfg = resolveConfig(process.cwd());
   if (rest[0] === 'schedule') { const line = D.scheduleEntry(process.cwd(), cfg, opt('repo') ?? process.cwd()); console.log(line); if (flag('crontab')) { const { spawnSync } = await import('node:child_process'); spawnSync('bash', ['-c', '(crontab -l 2>/dev/null; echo ' + JSON.stringify(line) + ') | crontab -']); } }
-  else console.log((await D.dreamRun(process.cwd(), cfg, { repo: opt('repo')!, targetDir: opt('target-dir') ?? 'plugin', base: opt('base') ?? 'main' })).msg);
+  else { const r = await D.dreamRun(process.cwd(), cfg, { repo: opt('repo')!, targetDir: opt('target-dir') ?? 'plugin', base: opt('base') ?? 'main' }); if (r.failed) fail(r.msg); console.log(r.msg); }
 } else if (cmd === 'replay') {
   const { replay } = await import('./replay.ts'); console.log(replay(opt('cases')!, Number(opt('n') ?? 3), opt('configs')!.split(',')));
 } else if (cmd === 'definition' && rest[0] === 'diff') {

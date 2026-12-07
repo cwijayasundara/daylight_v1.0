@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { git } from './worktree.ts';
 import { claude, parseResult, usageFields } from './loop.ts';
 import { append, auditFile } from './lib/events.ts';
-import { agentArgs } from './agent.ts';
+import { agentArgs, overBudget } from './agent.ts';
 
 const h = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 const walk = (d: string): string[] => (existsSync(d) ? readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : [join(d, n)])) : []);
@@ -43,6 +43,8 @@ export async function update(cwd: string, cfg: any, o: { sha?: string; summarize
       const r = await claude(agentArgs('wiki', 'In two sentences describe module ' + name + ' with exports:\n' + exports, cfg, { model: cfg.models.wiki, effort: 'low' }), cwd);
       const pr = parseResult(r.stdout); summary = '## Summary\n' + pr.text.trim() + '\n\n';
       append(auditFile(cwd), { kind: 'x_usage', phase: 'wiki', model: cfg.models.wiki, ...usageFields(pr.usage, pr.cost) });
+      const over = overBudget(r);
+      if (over) { writeFileSync(mf, JSON.stringify(man, null, 2)); throw new Error('wiki summary for module ' + name + ' stopped: ' + over); } // pages done so far are kept; the recorded SHA does not move
     }
     const page = '# Module: ' + name + '\n\n' + summary + '## Files\n' + files.map((f) => '- [' + f + '](' + relative(join(wdir, 'modules'), join(cwd, f)) + ')').join('\n') + '\n\n## Exports\n' + exports + '\n\n## Why\n' + (why.join('\n') || '_No intent/spec/ADR reference found._') + '\n';
     writeFileSync(join(wdir, 'modules', name + '.md'), page);
