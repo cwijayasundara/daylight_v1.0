@@ -49,6 +49,7 @@ test('resume after a manual fix: the pushed hand commit goes green and merges', 
   assert.deepEqual(states(f.d), ['red', 'red', 'green']);
   assert.equal(ci(f.d)[2].head, hand);
   assert.equal(f.count('generator:fix'), fixes, 'no fix task on resume');
+  assert.equal(f.count('review'), 4, 'both reviews cover the manual commit');
 });
 
 test('no checks: the run goes on and the PR body says so', () => {
@@ -103,7 +104,7 @@ test('red, red, then resume with no change: the cap survives the resume and the 
   assert.deepEqual(states(f.d), ['red', 'red', 'red']);
   assert.equal(ci(f.d)[2].head, head);
   assert.equal(f.count('generator:fix'), fixes, 'no fix task: the red count is still at the cap');
-  assert.match(r.res.msg, /3 red results/);
+  assert.match(r.res.msg, /2 red heads/);
 });
 
 test('no git remote: the CI step is skipped and audited, and the PR body claims nothing about CI', () => {
@@ -114,4 +115,17 @@ test('no git remote: the CI step is skipped and audited, and the PR body claims 
   const u = f.dl(['pr', 'update', '--branch', 'daylight/run-e1', '--local']); // a body rebuilt after the skip
   assert.equal(u.code, 0, u.err);
   assert.doesNotMatch(readFileSync(join(f.d, '.daylight/pr-body.md'), 'utf8'), /CI: no checks configured/);
+});
+
+
+test('resuming a failed CI repair gives the same red head its repair without using another CI round', () => {
+  const f = remoteFixture(['red', 'green']);
+  const first = f.run([], 'e1', { STUB_BREAK: 'fix1' });
+  assert.equal(first.res.stage, 'fix', show(first));
+  const resumed = f.run(['--resume']);
+  assert.equal(resumed.res.stage, 'done', show(resumed));
+  const observations = ci(f.d);
+  assert.deepEqual(observations.map((e) => e.state), ['red', 'red', 'green']);
+  assert.equal(observations[0].head, observations[1].head);
+  assert.equal(f.count('generator:fix2'), 0, 'the original repair was resumed');
 });

@@ -71,6 +71,12 @@ test('an unknown slash command or skill is a failed review', () => {
   assert.equal(captureWith('No findings.', ['--kind', 'code-review']).r.code, 0, 'prose is a valid slash-command review');
 });
 
+test('a review that says the diff was unavailable fails capture', () => {
+  const { r, d } = captureWith('Review could not complete because the diff was unavailable.', ['--kind', 'code-review']);
+  assert.equal(r.code, 1);
+  assert.ok(!existsSync(join(d, '.daylight/reviews/code-review.txt')));
+});
+
 test('reviewProblem: the JSON-array prompts (fix range, security fallback) need an array; the slash commands need a known command', () => {
   const fallback = reviewPrompt('security-review', 'medium', '', '', false);
   assert.match(fallback, /JSON array/);

@@ -85,3 +85,84 @@ test('frozen run: a frozen plan that fails plan lint stops the run instead of ru
   assert.equal(r.res.ok, false); assert.equal(r.res.stage, 'plan'); assert.match(r.res.msg, /unknown task/);
   assert.equal(f.count('generator'), 0);
 });
+
+test('run branches from the requested base and resumes there from a different checkout', () => {
+  const f = fixture();
+  assert.equal(sh(f.d, 'git branch trunk && git checkout -qb side && git -c user.name=t -c user.email=t@t commit --allow-empty -qm unrelated').status, 0);
+  const base = sh(f.d, 'git rev-parse trunk').stdout.trim();
+  assert.equal(f.run(['--base', 'trunk', '--stop-after', 'design']).res.stage, 'design');
+  assert.equal(sh(f.d, 'git merge-base --is-ancestor side daylight/run-e1').status, 1);
+  assert.equal(JSON.parse(readFileSync(join(f.d, '.daylight/run-state.json'), 'utf8')).baseSha, base);
+  assert.equal(sh(f.d, 'git checkout -q side').status, 0);
+  assert.equal(f.run(['--resume', '--stop-after', 'plan']).res.stage, 'plan');
+});
+
+test('unknown base stops before design or branch creation', () => {
+  const f = fixture();
+  assert.equal(f.run(['--base', 'absent']).res.stage, 'start');
+  assert.equal(f.count('design'), 0);
+  assert.notEqual(sh(f.d, 'git rev-parse --verify daylight/run-e1').status, 0);
+});
+
+test('a GitHub issue run persists the original intake for an offline resume', () => {
+  const f = fixture();
+  const issue = 'https://github.com/example/repo/issues/42';
+  const gh = put(f.aux, 'issue-gh', '#!/bin/sh\nprintf "%s\\n" \'{"title":"Improve module output","body":"Return 1 from each module."}\'\n');
+  assert.equal(sh(f.aux, 'chmod +x issue-gh').status, 0);
+  const first = f.dl(['run', issue, '--agents', '--stop-after', 'design'], 'issue', { DAYLIGHT_GH: gh });
+  assert.equal(first.code, 0, first.out + first.err);
+  const snapshot = join(f.d, '.daylight/inputs/issue.md');
+  const original = readFileSync(snapshot, 'utf8');
+  assert.match(original, /Improve module output/);
+  assert.match(original, /github\.com\/example\/repo\/issues\/42/);
+  put(f.d, '.daylight/inputs/issue.md', 'modified');
+  const resumed = f.dl(['run', issue, '--agents', '--resume', '--stop-after', 'plan'], 'issue', { DAYLIGHT_GH: '/missing-gh' });
+  assert.equal(resumed.code, 0, resumed.out + resumed.err);
+  assert.equal(readFileSync(snapshot, 'utf8'), original);
+});
+
+test('an issue without a description stops at intake before design', () => {
+  const f = fixture();
+  const gh = put(f.aux, 'issue-gh', '#!/bin/sh\nprintf "%s\\n" \'{"title":"Empty issue","body":""}\'\n');
+  assert.equal(sh(f.aux, 'chmod +x issue-gh').status, 0);
+  const r = f.dl(['run', 'https://github.com/example/repo/issues/42', '--agents'], 'issue', { DAYLIGHT_GH: gh });
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.equal(JSON.parse(r.out).stage, 'triage');
+  assert.match(r.out, /needs a title and a description/);
+  assert.equal(f.count('design'), 0);
+});
+
+test('a resumed run keeps its original base and stops automatic merge after the base moves', () => {
+  const f = fixture();
+  assert.equal(f.run(['--stop-after', 'inner']).res.stage, 'inner');
+  const state = () => JSON.parse(readFileSync(join(f.d, '.daylight/run-state.json'), 'utf8'));
+  const original = state().baseSha;
+  assert.equal(sh(f.d, 'git checkout -q main && git -c user.name=t -c user.email=t@t commit --allow-empty -qm moved').status, 0);
+  const r = f.run(['--resume']);
+  assert.equal(r.res.stage, 'merge', r.out + r.err);
+  assert.match(r.res.msg, /base branch main moved/);
+  assert.equal(state().baseSha, original);
+  assert.equal(sh(f.d, 'git merge-base --is-ancestor daylight/run-e1 main').status, 1);
+});
+
+test('only one pipeline can hold a checkout lock', async () => {
+  const f = fixture();
+  put(f.d, 'prd.md', PRD + '\nOnly a legal review is requested.\n');
+  const { runPipeline } = await import('../src/pipeline.ts');
+  const { resolveConfig } = await import('../src/config.ts');
+  const run = () => runPipeline(f.d, 'prd.md', resolveConfig(f.d), { base: 'main', agents: true });
+  const [first, second] = await Promise.all([run(), run()]);
+  assert.equal(first.stage, 'triage');
+  assert.match(first.msg, /routed to a human/);
+  assert.equal(second.stage, 'start');
+  assert.match(second.msg, /run is in progress/);
+  assert.equal(existsSync(join(f.d, '.daylight/run.lock')), false);
+});
+
+test('a GitHub origin rejects an issue from another repository before fetching it', () => {
+  const f = fixture();
+  assert.equal(sh(f.d, 'git remote add origin git@github.com:Example/target.git').status, 0);
+  const r = f.dl(['run', 'https://github.com/example/other/issues/42', '--agents'], 'issue', { DAYLIGHT_GH: '/missing-gh' });
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /issue must belong to the target repository/);
+});

@@ -65,7 +65,7 @@ test('runFast: excludes scripts/ from complexity/duplication but still scans scr
 test('review.capture: emits x_usage event when claude returns usage/cost', () => {
   const dir = tmpRepo();
   const stub = join(dir, 'fake-claude.sh');
-  writeFileSync(stub, '#!/bin/sh\necho \'{"result":"ok","usage":{"input_tokens":10,"output_tokens":5},"total_cost_usd":0.02}\'\n');
+  writeFileSync(stub, '#!/bin/sh\necho \'{"result":"[]","usage":{"input_tokens":10,"output_tokens":5},"total_cost_usd":0.02}\'\n');
   chmodSync(stub, 0o755);
   const prev = process.env.DAYLIGHT_CLAUDE;
   process.env.DAYLIGHT_CLAUDE = stub;

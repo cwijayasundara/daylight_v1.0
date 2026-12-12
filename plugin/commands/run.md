@@ -1,14 +1,15 @@
 ---
 description: Run the Daylight factory on a PRD, GitHub issue or task file (PRD to reviewed PR to Docker deployment).
-argument-hint: "<prd.md | issue-url | task-file> [--agents] [--resume] [--help]"
+argument-hint: "<prd.md | issue-url | task-file> [--agents] [--base <branch>] [--resume] [--help]"
 ---
 If $ARGUMENTS contains `--help` (or is empty), print this usage and stop:
 
 ```
-/daylight:run <work-item> [--agents] [--resume] [--stop-after <phase>] [--design-from <dir>] [--plan-from <file>]
+/daylight:run <work-item> [--agents] [--base <branch>] [--resume] [--stop-after <phase>] [--design-from <dir>] [--plan-from <file>]
   work-item   PRD file (must contain a Non-functional requirements section), GitHub issue URL, or scheduled task file
   --agents    0-gate mode (design and PR approved by agent approvers); omit it for 2 human gates
-  --resume    continue an interrupted/escalated run from its last checkpoint
+  --base      start from this local branch
+  --resume    continue from the recorded base and last checkpoint
 Phases: triage -> ingest (brownfield) -> design -> Gate 1 -> plan -> inner loop -> sensors -> judge -> PR -> Gate 2 -> deploy -> wiki -> reflect
 Config: daylight.yaml (see `daylight config --resolved`). Setup check: `daylight doctor`. Vibe mode: `/daylight:mode`.
 ```
@@ -16,7 +17,7 @@ Config: daylight.yaml (see `daylight config --resolved`). Setup check: `daylight
 Otherwise: **the orchestrator is the Daylight CLI — never improvise or run the phases manually.** Execute it in the current working directory with the Bash tool (timeout: 600000 ms; a full run takes several minutes):
 
 ```bash
-DAYLIGHT_RUN="${DAYLIGHT_RUN:-adhoc-$(date +%F)}" node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" run $ARGUMENTS --summary-out summary.json
+node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" run $ARGUMENTS --summary-out summary.json
 ```
 
 Then interpret the JSON result:

@@ -149,7 +149,7 @@ if (cmd === 'config') {
   console.log(T.render(rows)); if (rows.some((r) => r.result !== 'PASS')) process.exit(1);
 } else if (cmd === 'review') {
   const R = await import('./review.ts'); const { readFileSync } = await import('node:fs');
-  if (rest[0] === 'capture') { const r = R.capture(process.cwd(), opt('kind') as any, opt('level'), opt('target'), { intent: opt('intent'), force: flag('force'), range: opt('range') }); if (r.status !== 0) fail(opt('kind') + ' failed: ' + ('error' in r ? r.error : '')); console.log(r.file); }
+  if (rest[0] === 'capture') { const r = R.capture(process.cwd(), opt('kind') as any, opt('level'), opt('target'), { intent: opt('intent'), force: flag('force'), range: opt('range'), fullRange: opt('full-range') }); if (r.status !== 0) fail(opt('kind') + ' failed: ' + ('error' in r ? r.error : '')); console.log(r.file); }
   else console.log(JSON.stringify(R.classify(JSON.parse(readFileSync(rest[1], 'utf8')))));
 } else if (cmd === 'judge') {
   const J = await import('./judge.ts'); const { resolveConfig } = await import('./config.ts');
@@ -229,11 +229,13 @@ if (cmd === 'config') {
     if (ex(p)) { try { const id = JSON.parse(rf(p, 'utf8')).run; if (id) process.env.DAYLIGHT_RUN = id; } catch { /* unreadable: fall through */ } }
   }
   const { runPipeline, summarize } = await import('./pipeline.ts'); const { resolveConfig } = await import('./config.ts'); const { auditFile, runId } = await import('./lib/events.ts'); const { writeFileSync } = await import('node:fs');
-  const cfg = resolveConfig(process.cwd(), { config: opt('config') });
   const { git } = await import('./worktree.ts'); const branch = git(process.cwd(), ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
-  let base = opt('base') ?? branch;
-  if (base.startsWith('daylight/run-')) base = git(process.cwd(), ['symbolic-ref', 'refs/remotes/origin/HEAD']).stdout.trim().replace('origin/', '') || 'main'; // resuming on the run branch must diff/merge against the real base, not itself
-  const r = await runPipeline(process.cwd(), rest[0], cfg, { base, agents: flag('agents'), resume: flag('resume'), stopAfter: opt('stop-after'), designFrom: opt('design-from'), planFrom: opt('plan-from') });
+  if (!rest[0] || rest[0].startsWith('--')) fail('usage: daylight run <prd.md|GitHub issue URL> [--resume]');
+  const fallback = branch.startsWith('daylight/run-') ? git(process.cwd(), ['symbolic-ref', 'refs/remotes/origin/HEAD']).stdout.trim().replace('origin/', '') || 'main' : branch;
+  const base = opt('base') ?? fallback, runRef = 'daylight/run-' + runId();
+  const configRef = flag('resume') && git(process.cwd(), ['show-ref', '--verify', '--quiet', 'refs/heads/' + runRef]).status === 0 ? runRef : base;
+  const cfg = resolveConfig(process.cwd(), { config: opt('config'), base: configRef === branch ? undefined : configRef });
+  const r = await runPipeline(process.cwd(), rest[0], cfg, { base, baseExplicit: opt('base') !== undefined, agents: flag('agents'), resume: flag('resume'), stopAfter: opt('stop-after'), designFrom: opt('design-from'), planFrom: opt('plan-from') });
   const out = opt('summary-out'); if (out) { const { readdirSync, existsSync } = await import('node:fs'); writeFileSync(out, JSON.stringify(summarize(auditFile(process.cwd(), runId()), { run: runId(), command: 'daylight run ' + rest[0] + (flag('agents') ? ' --agents' : ''), prd: rest[0], design: existsSync('docs/design') ? readdirSync('docs/design').filter((n) => !n.startsWith('.')) : [], result: r }), null, 2)); }
   console.log(JSON.stringify(r)); process.exit(r.ok ? 0 : 1);
 } else if (cmd === 'approve' || cmd === 'reject') {

@@ -1,5 +1,5 @@
-// Reuses: parseFindings/classify from review.ts (AC-60 blocking rule). Glue: Gate 2 as a pure function of evidence, so approval is deterministic and testable.
-import { parseFindings, classify } from './review.ts';
+// Reuses: reviewFindings/classify from review.ts (AC-60 blocking rule). Glue: Gate 2 as a pure function of evidence, so approval is deterministic and testable.
+import { reviewFindings, classify } from './review.ts';
 import { findingKey, fixTag } from './reviewledger.ts';
 
 export interface Evidence {
@@ -27,7 +27,12 @@ export function gate2(e: Evidence): Gate2Result {
   if (e.judge !== 'pass') reasons.push('run judge verdict is ' + e.judge);
   const findings: any[] = [];
   for (const k of REVIEWS) if (e.reviews[k] === undefined) reasons.push(k + ' is missing');
-  for (const t of Object.values(e.reviews)) if (t !== undefined) findings.push(...parseFindings(t)); // base reviews plus re-reviews of each fix diff (code-review.fix1 ...)
+  for (const [kind, text] of Object.entries(e.reviews)) {
+    if (text === undefined) continue;
+    const parsed = reviewFindings(text);
+    if (parsed) findings.push(...parsed);
+    else reasons.push(kind + ' has no usable review verdict');
+  }
   const done = new Set(e.addressed ?? []), all = classify(findings);
   const blocking = all.blocking.filter((f) => !done.has(findingKey(f))), advisory = all.advisory;
   if (blocking.length) reasons.push(blocking.length + ' blocking finding(s): ' + blocking.map((f) => f.file + ':' + f.line).join(', '));

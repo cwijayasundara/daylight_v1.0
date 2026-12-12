@@ -72,7 +72,7 @@ The [architecture diagram](docs/factory-architecture.svg) shows the full loop; t
   - `[run]`: pre-merge Docker delivery (up · health · smoke · down).
   - `[property]`: an AC-named property-based test. From attempt 2 the generator cannot weaken the property suite (anti-weakening guard, ADR-026), and `daylight propcheck` grades the suite for vacuity: it must stay green and kill a minimum share of source mutants, so tautological or `todo`-gated suites fail (ADR-025).
   - `[sensor:x]`: a named sensor (complexity, duplication, layers, …).
-- **Multi-layer review:** fast sensors, the traceability matrix, a narrow Opus evaluator with cited verdicts, an Opus run judge, then `/code-review` and `/security-review`, run once per intent and tracked in a review ledger. A review that fails, returns nothing or spends its budget stops the run; it is never read as "no findings".
+- **Multi-layer review:** fast sensors, the traceability matrix, a narrow Opus evaluator with cited verdicts, an Opus run judge, then code and security reviews tied to the reviewed commit range. Factory fixes get a diff review, and a manually changed head gets a fresh full review. A missing, failed or malformed review stops the run.
 - **Deterministic Gate 2:** a located review finding blocks when it has a repro **or** is rated important, high or critical; blocking findings go to capped fix rounds, and past the cap the run stops for a human instead of merging. Approved PRs are squash-merged with `--delete-branch`, pinned to the checked commit.
 - **Telemetry:** a hash-chained audit log, an HTML report per run, cost decomposed per phase × role × model, a scan for six efficiency anti-patterns, and offline replay of frozen plans with a Pareto summary across configs. `reflect` turns findings (including efficiency) into lessons, and the dream job proposes PRs to the factory itself.
 
@@ -82,7 +82,7 @@ The [architecture diagram](docs/factory-architecture.svg) shows the full loop; t
 | `/daylight:ship <idea \| docs/file> [--stack ts\|python\|rust] [--gates 0\|2] [--github]` | **One-command end-to-end:** `init` (optional private GitHub repo) → `brainstorm` → (1 PRD approval) → auto-commit → `/daylight:goal` |
 | `/daylight:init [--stack ts\|python\|rust] [--gates 0\|2] [--github]` | Scaffold the factory into the target repo (`.daylight/factory/`, `daylight.yaml`, starter `prd.md`, optional `gh repo create`) |
 | `/daylight:brainstorm [topic \| docs/file] [--out prd.md]` | Phase 0: interactively brainstorm a feature/app and write a triage-validated `prd.md` |
-| `/daylight:run <prd.md> [--agents] [--resume]` | Run the full factory; self-drives gates, resumes after timeouts/escalations |
+| `/daylight:run <work-item> [--agents] [--resume]` | Run the full factory on a PRD, task file or GitHub issue URL; resumes after timeouts/escalations |
 | `/daylight:goal <prd.md> [--agents] [--max-resumes 3]` | Supervised auto-resume loop across inner-loop escalations (seeded with prior evaluator findings) until `done` or a human gate |
 | `/daylight:mode on\|off\|status` | Vibe mode: guides + sensors enforced on every edit, not just factory runs |
 | `daylight doctor` | Verify your environment (node, claude, docker, git); reports a `gh` token without the `workflow` scope |
@@ -124,6 +124,8 @@ DAYLIGHT_RUN=run1 node /path/to/daylight-factory/plugin/src/cli.ts run prd.md --
 DAYLIGHT_RUN=run1 node /path/to/daylight-factory/plugin/src/cli.ts run prd.md --agents --design-from docs/design --plan-from .daylight/plan.json --stop-after inner
 ```
 
+Use `--base <branch>` to start from a different local branch. Daylight records the base commit and uses it for subsequent checks and resumes. Automatic merge stops if the local base branch moves. To run on a GitHub issue, pass its URL in place of `prd.md`. The issue needs a title and description. When `origin` points to GitHub, the issue must belong to that repository. Resume with the same URL to reuse the saved issue snapshot.
+
 ### When a run waits for you
 
 Every stop that needs a person (design `human_required`, Gate 2 needing a human, an escalated task, the fix-round cap) writes `.daylight/gate-request.md` with the evidence paths and the one command to run, and sends a notification: `notify.command` in `daylight.yaml` (it gets `DAYLIGHT_SUBJECT` and `DAYLIGHT_GATE_REQUEST`), a macOS notification by default, nothing when `DAYLIGHT_NOTIFY=off`. A failed notification never fails the run. The run summary reports human touch points and wait minutes.
@@ -141,7 +143,7 @@ Every stop that needs a person (design `human_required`, Gate 2 needing a human,
 | `agents.max_budget_usd.<role>` | generator 5, evaluator 3, judge 3, design 8, plan 2, approver 3, gate 3, review 6, wiki 1, dream 5 | Spend cap in USD for one `claude` call. A call that hits it is reported and not retried |
 | `sensors.autofix` | [] | List of `{ glob, cmd }`; `{files}` in `cmd` is replaced by the changed files that match `glob` |
 | `inner.stop_blocks` | 2 | Times a generator session is sent back to fix failing cheap checks (0-5; 0 turns the stop hook off) |
-| `ci.max_rounds` | 2 | Red CI results per run before it stops for a human: with 2, the first gets a fix task and the second stops |
+| `ci.max_rounds` | 2 | Distinct red commit SHAs per run. At 2, the first gets a repair task and the second stops for a human |
 | `ci.timeout_s` | 1800 | Longest wait for checks to finish |
 | `ci.appear_s` | 120 | Longest wait for any check to appear |
 | `ci.poll_s` | 15 | Seconds between reads of the checks |
@@ -176,7 +178,7 @@ When the repo has a git remote, each PR create or update is followed by a wait f
 | Checks | What happens |
 |---|---|
 | green | continue to Gate 2 |
-| red | a fix task gets the failed job logs, both reviews re-read its diff, push and wait again; at `ci.max_rounds` red results the run stops for a human |
+| red | a fix task gets the failed job logs, both reviews re-read its diff, push and wait again; at `ci.max_rounds` distinct red heads the run stops for a human. Resuming on the same red commit reuses the repair task |
 | none, and no workflow runs on pushes or pull requests | continue; the PR body says no CI is configured |
 | none although such a workflow exists, still pending at `ci.timeout_s`, or unreadable three times in a row | stop for a human |
 

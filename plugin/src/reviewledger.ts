@@ -1,11 +1,11 @@
-// Reuses: the .daylight/reviews artefacts. Glue: a once-per-intent ledger so /code-review and /security-review never run twice on the same PR (ship-style review once, then verify fixes).
+// Reuses: the .daylight/reviews artefacts. Glue: record the range covered by each review and the evidence closing its findings.
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { withFileLock } from './lib/lock.ts';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readEvents, auditFile } from './lib/events.ts';
 
-export interface ReviewEntry { kind: string; intent: string; at: string; file: string; level?: string }
+export interface ReviewEntry { kind: string; intent: string; at: string; file: string; level?: string; range?: string }
 export interface Ledger { reviews: Record<string, ReviewEntry>; addressed: string[]; addressedBy?: Record<string, string> }
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const ledgerFile = (cwd: string) => join(cwd, '.daylight/reviews/ledger.json');

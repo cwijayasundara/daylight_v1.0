@@ -105,12 +105,12 @@ test('AC-58 the evaluator cannot mark an unmapped AC as covered', () => {
 test('AC-59 /code-review and /security-review raw outputs are stored as artefacts', () => {
   const d = tmp();
   const stub = put(d, 'claude', String.raw`#!/bin/bash
-echo "{\"result\":\"RAW for $2\"}"
+echo "{\"result\":\"Result: []\"}"
 `);
   chmodSync(stub, 0o755);
   for (const k of ['code-review', 'security-review']) {
     assert.equal(cli(['review', 'capture', '--kind', k], { cwd: d, env: { DAYLIGHT_CLAUDE: stub, DAYLIGHT_RUN: 'r1' } }).code, 0);
-    assert.match(readFileSync(join(d, '.daylight/reviews', k + '.txt'), 'utf8'), new RegExp('RAW for /' + k));
+    assert.match(readFileSync(join(d, '.daylight/reviews', k + '.txt'), 'utf8'), /Result: \[\]/);
   }
   assert.equal(events(d).filter((e) => e.kind === 'x_review').length, 2);
 });

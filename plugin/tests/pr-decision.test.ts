@@ -69,3 +69,11 @@ test('findingFeedback: the fix task gets the repro, or else the failure scenario
   const s = findingFeedback(JSON.parse(important)[0]);
   assert.match(s, /scripts\/smoke\.py:22 smoke overwrites the real report \(scenario: a deploy after/); assert.doesNotMatch(s, /undefined/);
 });
+
+test('gate2 rejects reviews that report an unavailable diff or malformed findings', () => {
+  for (const review of ['Review could not complete because the diff was unavailable.', '[null]', '[{}]']) {
+    const result = gate2({ ...good, reviews: { ...good.reviews, 'code-review': review } });
+    assert.equal(result.decision, 'reject', review);
+    assert.match(result.reasons.join(' '), /code-review/);
+  }
+});

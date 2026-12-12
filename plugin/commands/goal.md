@@ -7,7 +7,7 @@ Drive the Daylight CLI to completion in the current working directory. Never run
 1. Extract the PRD path and flags from $ARGUMENTS (`--max-resumes`, default 3, is yours to consume — never pass it to the CLI).
 2. Run with the Bash tool **in the background** (`run_in_background: true`), then wait for it to finish: a run with an inner loop takes far longer than the 10-minute foreground limit, and a foreground timeout kills the run mid-task:
 ```bash
-DAYLIGHT_RUN="${DAYLIGHT_RUN:-adhoc-$(date +%F)}" node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" run <prd> <flags> --summary-out summary.json
+node "${CLAUDE_PLUGIN_ROOT}/src/cli.ts" run <prd> <flags> --summary-out summary.json
 ```
 3. Interpret the JSON and act, at most `--max-resumes` times:
    - `{"ok":true,"stage":"done"}` → **goal reached**: report summary, PR, deployed port, smoke result, cost. Stop.

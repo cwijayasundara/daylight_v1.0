@@ -69,7 +69,7 @@ flowchart TD
   P4 --> P5[P5 Sensors, propcheck, docs sensor, trace matrix, scope check]
   P5 -->|fail| FIX[Fix task with cited findings]
   FIX --> P4
-  P5 --> P6[P6 Run judge Opus, then /code-review and /security-review once per intent - review ledger]
+  P5 --> P6[P6 Run judge and code and security reviews against the pinned diff]
   P6 -->|a review fails or spends its budget| STOP[Stop for a human]
   P6 --> P7[P7 PR with matrix, sensors, verdicts, reviews, HTML report]
   P7 --> CI[CI: wait for the checks on that head, remote only]
@@ -171,7 +171,7 @@ flowchart LR
   D{Only degraded approvals?} -->|yes| A3
 ```
 
-**Gate 2 decision rule** (`pr-decision.ts`, ADR-022): a pure function from evidence to approve/reject, recorded through `gate.ts`. A review finding blocks when it is located (file and line) and either has a reproducing command or is rated important, high or critical; nits, `pre_existing` and unlocated findings stay advisory. Blocking findings become fix tasks (fed the repro, or else the reviewer's failure scenario) in capped fix rounds; past the cap the run stops for a human instead of merging. The review ledger (`reviewledger.ts`) runs `/code-review` and `/security-review` once per intent and marks findings addressed after fix rounds (`x_review_skipped` on reuse).
+**Gate 2 decision rule** (`pr-decision.ts`, ADR-022): a pure function from evidence to approve/reject, recorded through `gate.ts`. A review finding blocks when it is located (file and line) and either has a reproducing command or is rated important, high or critical; nits, `pre_existing` and unlocated findings stay advisory. Blocking findings become fix tasks (fed the repro, or else the reviewer's failure scenario) in capped fix rounds; past the cap the run stops for a human instead of merging. The review ledger (`reviewledger.ts`) tracks code and security reviews by commit range and marks findings addressed after fix rounds. Uncovered changes trigger a fresh full review (`x_review_skipped` on reuse).
 
 ## 6. Audit, hooks and guards
 
